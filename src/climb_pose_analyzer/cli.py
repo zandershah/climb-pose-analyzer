@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .extract import ExtractionResult, extract_keypoints
 from .limb_usage import LimbUsage
-from .overlay import render_overlay
+from .overlay import render_ghost_view, render_overlay
 from .signals import SignalsResult, compute_signals
 
 
@@ -63,7 +63,7 @@ def _summarize(signals: SignalsResult) -> dict:
     }
 
 
-def run(video_path: Path, output_dir: Path, cache_keypoints: bool = True) -> None:
+def run(video_path: Path, output_dir: Path, cache_keypoints: bool = True, ghost_view: bool = False) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     stem = video_path.stem
     cache_path = output_dir / f"{stem}_keypoints.npz"
@@ -79,12 +79,17 @@ def run(video_path: Path, output_dir: Path, cache_keypoints: bool = True) -> Non
 
     overlay_path = output_dir / f"{stem}_overlay.mp4"
     render_overlay(video_path, extraction, signals, overlay_path)
+    print(f"overlay video: {overlay_path}")
+
+    if ghost_view:
+        ghost_path = output_dir / f"{stem}_ghost.mp4"
+        render_ghost_view(video_path, extraction, signals, ghost_path)
+        print(f"ghost view:    {ghost_path}")
 
     summary = _summarize(signals)
     summary_path = output_dir / f"{stem}_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2))
 
-    print(f"overlay video: {overlay_path}")
     print(f"summary json:  {summary_path}")
     print(json.dumps(summary, indent=2))
 
@@ -94,9 +99,14 @@ def main() -> None:
     parser.add_argument("video", type=Path, help="path to input climbing video")
     parser.add_argument("--output-dir", type=Path, default=Path("output"))
     parser.add_argument("--no-cache", action="store_true", help="re-run pose extraction even if a cache exists")
+    parser.add_argument(
+        "--ghost",
+        action="store_true",
+        help="also render a side-by-side original-vs-skeleton-only view (doubles render time)",
+    )
     args = parser.parse_args()
 
-    run(args.video, args.output_dir, cache_keypoints=not args.no_cache)
+    run(args.video, args.output_dir, cache_keypoints=not args.no_cache, ghost_view=args.ghost)
 
 
 if __name__ == "__main__":
