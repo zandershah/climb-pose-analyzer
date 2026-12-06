@@ -1,4 +1,4 @@
-"""Easy-tier detection signals, computed from hip-center motion only.
+"""Easy/medium-tier detection signals, computed from hip-center motion only.
 
 No hold/route detection (out of scope for v0, see the project doc). Everything
 here reads off the pose keypoints alone:
@@ -12,6 +12,12 @@ here reads off the pose keypoints alone:
   wobble vs net upward progress.
 - limb usage asymmetry (see limb_usage.py): per attempt, which hand/foot
   moved more and how long each dwelled per placement.
+- fall detection: around each on-wall -> off-wall transition, either a
+  measured downward-velocity spike or (when the camera lost tracking right
+  at the transition, which real test footage shows happens often -- fast
+  falls cause motion blur and can carry the climber out of frame) a
+  lower-confidence flag that tracking was lost right when they left the
+  wall. See FallEvent and _detect_falls below for why both paths exist.
 """
 
 from __future__ import annotations
@@ -37,6 +43,19 @@ class StallEvent:
     @property
     def duration(self) -> float:
         return self.end_time - self.start_time
+
+
+@dataclass
+class FallEvent:
+    transition_frame: int  # frame of the on-wall -> off-wall transition
+    transition_time: float
+    # "measured": a downward-velocity spike cleared the threshold within the
+    # window, so peak_drop_speed is a real number. "tracking_lost": no spike
+    # was measurable because pose tracking dropped out right at the
+    # transition (consistent with -- but not proof of -- a fast fall); flag
+    # it for manual review rather than guessing a speed from unreliable data.
+    confidence: str
+    peak_drop_speed: float | None  # multiples of torso_scale per second
 
 
 @dataclass
@@ -70,6 +89,100 @@ class SignalsResult:
     speed: np.ndarray  # (n,) fraction-of-frame-height / sec (aspect-corrected)
     torso_scale: float
     attempts: list[Attempt]
+    falls: list[FallEvent] = field(default_factory=list)
+
+
+def _detect_falls(
+    on_wall: np.ndarray,
+    vy: np.ndarray,
+    hip_y_s: np.ndarray,
+    torso_scale: float,
+    fps: float,
+    fall_speed_fraction: float,
+    fall_window_seconds: float,
+) -> list[FallEvent]:
+    """Around each on-wall -> off-wall transition, look for a fall.
+
+    Calibrated against real footage: a confirmed real fall (climber landing
+    right after topping out, in a clip where tracking held up throughout)
+    measured at 13.24x torso_scale/sec; two more confirmed falls on other
+    clips measured 8.94x and 10.74x. `fall_speed_fraction` defaults well
+    below that range so it still catches a somewhat gentler fall. Below
+    threshold, we don't conclude "no fall" outright -- a genuinely fast fall
+    can cause enough motion blur (or carry the climber out of frame) that
+    pose tracking drops out for longer than fill_short_gaps' interpolation
+    budget right at the transition, which is exactly when we most want a
+    speed reading and least likely to get one. That gets flagged as a
+    lower-confidence "tracking_lost" fall instead of silently reporting
+    nothing.
+
+    The tracking_lost path has its own false-positive mode, also confirmed on
+    real footage: a big dynamic move (a committing reach to a far hold) can
+    cause the same kind of tracking dropout a fast fall does -- extreme limb
+    extension and motion blur defeat the pose model -- without the climber
+    ever leaving the wall. One such case flagged a "fall" where hip position
+    actually ended up *higher* on the wall after the dropout than before it.
+    So before keeping a tracking_lost flag, we check net hip-height change
+    using the nearest real samples flanking the transition, deliberately
+    avoiding the gap itself: if the climber ended up level or higher, it
+    reads as a dynamic move, not a fall, and gets dropped. If the gap runs
+    off the end of the clip (no "after" sample exists at all), we can't rule
+    a fall out, so it stays flagged. Caveat: `hip_y_s` is the already-smoothed
+    signal (see `smooth()` in util.py), whose edge-padding convolution widens
+    a raw NaN run by roughly half the smoothing window on each side and
+    blends a few real frames into each boundary value -- so "nearest real
+    sample" means nearest post-smoothing sample, a few frames further out
+    than the literal raw tracking dropout, not a single untouched raw frame.
+    Immaterial at the one real magnitude checked so far (a 0.21 swing against
+    a ~0.15s smoothing window), but worth knowing if this gets recalibrated
+    against a case with a much smaller swing.
+
+    The before/after lookup anchors at the transition frame itself (walking
+    outward until it hits real data), not at the extent of every NaN run
+    touching the window. Found by review: when two separate dropouts fall in
+    the same window with real tracked frames between them, merging their
+    envelope into one gap compared the wrong samples -- an unrelated flicker
+    well before the transition against the real post-transition reading,
+    producing the opposite of the correct verdict. Anchoring at `t` instead
+    means each direction's walk stops at the first real value it meets,
+    which is always the sample actually adjacent to the transition.
+    """
+    window = max(1, int(round(fall_window_seconds * fps)))
+    threshold = fall_speed_fraction * torso_scale
+    nan_runs = scan_true_runs(np.isnan(hip_y_s))
+    n = len(hip_y_s)
+
+    def nearest_valid_before(idx: int) -> float | None:
+        k = idx - 1
+        while k >= 0 and np.isnan(hip_y_s[k]):
+            k -= 1
+        return float(hip_y_s[k]) if k >= 0 else None
+
+    def nearest_valid_after(idx: int) -> float | None:
+        k = idx
+        while k < n and np.isnan(hip_y_s[k]):
+            k += 1
+        return float(hip_y_s[k]) if k < n else None
+
+    falls: list[FallEvent] = []
+    transitions = [i for i in range(1, len(on_wall)) if on_wall[i - 1] and not on_wall[i]]
+    for t in transitions:
+        lo, hi = max(0, t - window), min(len(vy), t + window)
+        w = vy[lo:hi]
+        peak = float(np.nanmax(w)) if np.any(~np.isnan(w)) else float("nan")
+        if not np.isnan(peak) and peak > threshold:
+            falls.append(FallEvent(t, t / fps, "measured", peak / torso_scale))
+            continue
+
+        if not any(i < hi and j > lo for i, j in nan_runs):
+            continue
+        before = nearest_valid_before(t)
+        after = nearest_valid_after(t)
+        if before is not None and after is not None and after <= before:
+            continue
+        falls.append(FallEvent(t, t / fps, "tracking_lost", None))
+
+    return falls
 
 
 def compute_signals(
@@ -82,6 +195,8 @@ def compute_signals(
     min_stall_seconds: float = 1.0,
     smooth_seconds: float = 0.15,
     max_interp_gap_frames: int = 10,
+    fall_speed_fraction: float = 4.0,
+    fall_window_seconds: float = 1.0,
 ) -> SignalsResult:
     fps = extraction.fps
     kp = extraction.keypoints
@@ -157,6 +272,8 @@ def compute_signals(
             )
         )
 
+    falls = _detect_falls(on_wall, dy * fps, hip_y_s, torso_scale, fps, fall_speed_fraction, fall_window_seconds)
+
     hip_center = np.stack([hip_x_s, hip_y_s], axis=1)
     return SignalsResult(
         hip_center=hip_center,
@@ -164,4 +281,5 @@ def compute_signals(
         speed=speed,
         torso_scale=torso_scale,
         attempts=attempts,
+        falls=falls,
     )
