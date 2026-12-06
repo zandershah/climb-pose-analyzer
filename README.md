@@ -67,6 +67,12 @@ re-runs skip the slow extraction step -- pass `--no-cache` to force
 re-extraction), `<stem>_overlay.mp4` (annotated video), and
 `<stem>_summary.json` (per-attempt stats).
 
+Pass `--ghost` for an additional `<stem>_ghost.mp4`: a side-by-side view,
+original footage on the left, the same skeleton/markers on the right drawn
+over a dimmed copy of the frame instead of the full-brightness original --
+easier to read the pose against when the full overlay feels cluttered.
+Doubles render time, so it's opt-in rather than always-on.
+
 ### What the overlay shows
 
 - Green skeleton + orange joint dots: the raw pose.
