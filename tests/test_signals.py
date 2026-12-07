@@ -82,9 +82,9 @@ class TestAttemptsAcrossTrackingLoss:
         assert len(signals.attempts) == 1
         assert [d.transition_time for d in signals.drops] == [pytest.approx(8.0, abs=0.2)]
 
-    def test_straight_climb_stays_efficient_across_the_loss(self):
+    def test_straight_climb_stays_direct_across_the_loss(self):
         attempt = compute_signals(_climb(lost_seconds=2)).attempts[0]
-        assert attempt.movement_efficiency == pytest.approx(1.0)
+        assert attempt.path_directness == pytest.approx(1.0)
 
     def test_long_loss_splits_the_attempt(self):
         signals = compute_signals(_climb(lost_seconds=4, hip_y_after=0.52))

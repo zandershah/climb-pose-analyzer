@@ -1,7 +1,7 @@
 # climb-pose-analyzer
 
 Finds the climber's pose in a recorded bouldering video, draws a skeleton over it,
-and measures attempts, stalls, drops, movement efficiency and limb use. It handles
+and measures attempts, stalls, drops, path directness and limb use. It handles
 one climber per video and does not detect holds or routes.
 
 ## Setup
@@ -59,7 +59,7 @@ Speeds are in torso lengths per second. Distances are in frame heights.
   next seen on it.
 - **`attempts`**: periods on the wall. A tracking loss of up to 3 s between two on-wall
   positions stays within one attempt.
-  - `movement_efficiency`: height gained divided by hip path length, from the start of
+  - `path_directness`: height gained divided by hip path length, from the start of
     the attempt to its highest point. 1 is a straight line up.
   - `stalls`: at least 1 s with almost no hip movement.
   - `limb_usage`: distance, placements and still time for each hand and foot. Placement

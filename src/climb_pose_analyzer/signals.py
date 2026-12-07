@@ -1,4 +1,4 @@
-"""Attempts, stalls, drops and movement efficiency, computed from hip motion."""
+"""Attempts, stalls, drops and path directness, computed from hip motion."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ class Attempt:
     peak_time: float
     # Measured from the start to the peak: climbers usually end near the ground,
     # so start-to-end displacement would be about 0.
-    movement_efficiency: float
+    path_directness: float
     net_vertical_gain: float
     ascent_path_length: float
     limb_usage: LimbUsage
@@ -154,7 +154,7 @@ def compute_signals(
         ascent = ascent[~np.isnan(ascent).any(axis=1)]
         ascent_path_length = float(np.linalg.norm(np.diff(ascent, axis=0), axis=1).sum())
         net_gain = max(0.0, float(hip_y_s[i] - hip_y_s[peak_frame]))
-        efficiency = net_gain / ascent_path_length if ascent_path_length > 0 else 0.0
+        directness = net_gain / ascent_path_length if ascent_path_length > 0 else 0.0
 
         limb_usage = compute_limb_usage(extraction, i, j, torso_scale)
 
@@ -172,7 +172,7 @@ def compute_signals(
                 end_time=j / fps,
                 peak_frame=peak_frame,
                 peak_time=peak_frame / fps,
-                movement_efficiency=efficiency,
+                path_directness=directness,
                 net_vertical_gain=net_gain,
                 ascent_path_length=ascent_path_length,
                 limb_usage=limb_usage,

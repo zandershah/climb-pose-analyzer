@@ -45,7 +45,7 @@ def _summarize(signals: SignalsResult) -> dict:
                 "end_time": round(a.end_time, 2),
                 "duration": round(a.duration, 2),
                 "peak_time": round(a.peak_time, 2),
-                "movement_efficiency": round(a.movement_efficiency, 3),
+                "path_directness": round(a.path_directness, 3),
                 "net_vertical_gain": round(a.net_vertical_gain, 4),
                 "ascent_path_length": round(a.ascent_path_length, 4),
                 "limb_usage": _summarize_limb_usage(a.limb_usage),
