@@ -29,6 +29,14 @@ def _summarize_limb_usage(limb_usage: LimbUsage) -> dict:
 
 def _summarize(signals: SignalsResult) -> dict:
     return {
+        "falls": [
+            {
+                "transition_time": round(f.transition_time, 2),
+                "confidence": f.confidence,
+                "peak_drop_speed": round(f.peak_drop_speed, 2) if f.peak_drop_speed is not None else None,
+            }
+            for f in signals.falls
+        ],
         "num_attempts": len(signals.attempts),
         "attempts": [
             {

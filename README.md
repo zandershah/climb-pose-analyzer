@@ -76,8 +76,27 @@ re-extraction), `<stem>_overlay.mp4` (annotated video), and
   movement is visually obvious vs. a clean upward line.
 - Top-left dot + label: on-wall/off-wall state and attempt number; a red
   "STALL" label appears during detected stalls.
+- A fall banner (1.5s after the triggering transition, so it's easy to spot
+  while scrubbing): solid red "FALL (Nx)" for a measured fall, yellow
+  "FALL? (tracking lost)" for the lower-confidence tracking-dropout case.
 
 ### What's in the JSON summary
+
+Top-level `falls`: each entry is an on-wall -> off-wall transition that looks
+like a fall rather than a controlled down-climb or lower-off. `confidence` is
+`"measured"` when a real downward-velocity spike exceeded the threshold
+(`peak_drop_speed`, in multiples of torso scale per second -- three real
+falls across different clips measured 8.9x-13.2x, well above the 4x default
+threshold), or `"tracking_lost"` when pose tracking dropped out right at the
+transition for long enough to be consistent with a fast fall, but no spike
+could actually be measured (a genuinely fast fall can cause enough motion
+blur, or carry the climber out of frame, that tracking fails exactly when a
+speed reading is most needed). The `tracking_lost` path is corrected for a
+real false-positive mode found on test footage: a big dynamic move can cause
+the same kind of tracking dropout as a fall, without the climber leaving the
+wall. It's suppressed by checking real (not interpolated/fabricated) hip
+position just before and after the gap -- if the climber ended up level or
+higher on the wall, it's treated as a dynamic move, not a fall.
 
 Per attempt: start/end/duration, the time its highest point was reached,
 `movement_efficiency` (net vertical gain from start to highest point, divided

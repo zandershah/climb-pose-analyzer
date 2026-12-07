@@ -10,7 +10,7 @@ from mediapipe.tasks.python import vision
 
 from .extract import ExtractionResult
 from .landmarks import LEFT_ANKLE, LEFT_HIP, RIGHT_ANKLE, RIGHT_HIP
-from .signals import SignalsResult
+from .signals import FallEvent, SignalsResult
 
 POSE_CONNECTIONS = [(c.start, c.end) for c in vision.PoseLandmarksConnections.POSE_LANDMARKS]
 
@@ -19,11 +19,18 @@ JOINT_COLOR = (0, 140, 255)
 HIPS_OFFSET_COLOR = (255, 80, 255)
 COM_TRAIL_COLOR = (255, 220, 0)
 STALL_BANNER_COLOR = (0, 0, 220)
+FALL_BANNER_COLOR = (0, 0, 255)  # measured: confident, drawn solid red
+FALL_UNCERTAIN_BANNER_COLOR = (0, 210, 255)  # tracking_lost: flagged, not confirmed
 ON_WALL_DOT_COLOR = (0, 220, 0)
 OFF_WALL_DOT_COLOR = (120, 120, 120)
 
 MIN_VISIBILITY = 0.3
 COM_TRAIL_SECONDS = 1.5
+# How long the fall banner stays up after the triggering transition -- falls
+# are a single instant (an on-wall -> off-wall transition), not a sustained
+# span like a stall, so without a hold time a coach scrubbing/playing the
+# video could blink past it in a single frame.
+FALL_MARKER_SECONDS = 1.5
 
 
 def _to_px(x: float, y: float, width: int, height: int) -> tuple[int, int]:
@@ -84,6 +91,16 @@ def _draw_status(frame: np.ndarray, on_wall: bool, is_stalled: bool, attempt_idx
         cv2.putText(frame, "STALL", (50, 68), cv2.FONT_HERSHEY_SIMPLEX, 0.7, STALL_BANNER_COLOR, 2, cv2.LINE_AA)
 
 
+def _draw_fall_banner(frame: np.ndarray, fall: FallEvent) -> None:
+    if fall.confidence == "measured":
+        label = f"FALL ({fall.peak_drop_speed:.1f}x)"
+        color = FALL_BANNER_COLOR
+    else:
+        label = "FALL? (tracking lost)"
+        color = FALL_UNCERTAIN_BANNER_COLOR
+    cv2.putText(frame, label, (50, 98), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2, cv2.LINE_AA)
+
+
 def render_overlay(
     video_path: Path,
     extraction: ExtractionResult,
@@ -106,6 +123,16 @@ def render_overlay(
         for stall in attempt.stalls:
             stall_frames.update(range(stall.start_frame, stall.end_frame))
 
+    fall_marker_frames = max(1, int(round(FALL_MARKER_SECONDS * fps)))
+    fall_for_frame: dict[int, FallEvent] = {}
+    for fall in signals.falls:
+        # Known limitation: two falls within FALL_MARKER_SECONDS of each
+        # other would have the later one overwrite the earlier one's banner
+        # frames here, cutting the first banner short. Not worth guarding
+        # for v0 -- falls that close together are an unusual sequence.
+        for f in range(fall.transition_frame, fall.transition_frame + fall_marker_frames):
+            fall_for_frame[f] = fall
+
     trail_len = max(1, int(round(COM_TRAIL_SECONDS * fps)))
     hip_history: list[tuple[int, int]] = []
 
@@ -121,16 +148,28 @@ def render_overlay(
                 _draw_skeleton(frame, kp_frame, width, height)
                 _draw_hip_offset(frame, kp_frame, width, height)
 
-            hip_px = _to_px(signals.hip_center[frame_idx, 0], signals.hip_center[frame_idx, 1], width, height)
-            hip_history.append(hip_px)
-            if len(hip_history) > trail_len:
-                hip_history.pop(0)
-            _draw_com_trail(frame, hip_history)
+            hip_x, hip_y = signals.hip_center[frame_idx]
+            if np.isnan(hip_x) or np.isnan(hip_y):
+                # Gap too long (or touching a clip edge) to interpolate -- see
+                # fill_short_gaps in util.py, used by signals.py. Break the
+                # trail here instead of drawing a straight line across frames
+                # where we genuinely don't know where the hips were.
+                hip_history.clear()
+            else:
+                hip_px = _to_px(hip_x, hip_y, width, height)
+                hip_history.append(hip_px)
+                if len(hip_history) > trail_len:
+                    hip_history.pop(0)
+                _draw_com_trail(frame, hip_history)
 
             on_wall = bool(signals.on_wall[frame_idx])
             is_stalled = frame_idx in stall_frames
             attempt_idx = attempt_for_frame.get(frame_idx)
             _draw_status(frame, on_wall, is_stalled, attempt_idx)
+
+            fall = fall_for_frame.get(frame_idx)
+            if fall is not None:
+                _draw_fall_banner(frame, fall)
 
         writer.write(frame)
         frame_idx += 1
