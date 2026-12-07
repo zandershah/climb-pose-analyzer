@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import cv2
@@ -31,6 +32,7 @@ COM_TRAIL_SECONDS = 1.5
 # span like a stall, so without a hold time a coach scrubbing/playing the
 # video could blink past it in a single frame.
 FALL_MARKER_SECONDS = 1.5
+GHOST_DIM_FACTOR = 0.25  # how much of the original frame shows through "faintly under" the skeleton
 
 
 def _to_px(x: float, y: float, width: int, height: int) -> tuple[int, int]:
@@ -101,40 +103,97 @@ def _draw_fall_banner(frame: np.ndarray, fall: FallEvent) -> None:
     cv2.putText(frame, label, (50, 98), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2, cv2.LINE_AA)
 
 
-def render_overlay(
-    video_path: Path,
+class _AnnotationState:
+    """Precomputed per-frame lookups + the mutable hip-trail history.
+
+    Shared between render_overlay and render_ghost_view so both draw
+    identical annotations -- they differ only in what base image those
+    annotations land on, not in the annotation logic itself.
+    """
+
+    def __init__(self, signals: SignalsResult, fps: float) -> None:
+        self.attempt_for_frame: dict[int, int] = {}
+        self.stall_frames: set[int] = set()
+        for idx, attempt in enumerate(signals.attempts):
+            for f in range(attempt.start_frame, attempt.end_frame):
+                self.attempt_for_frame[f] = idx
+            for stall in attempt.stalls:
+                self.stall_frames.update(range(stall.start_frame, stall.end_frame))
+
+        fall_marker_frames = max(1, int(round(FALL_MARKER_SECONDS * fps)))
+        self.fall_for_frame: dict[int, FallEvent] = {}
+        for fall in signals.falls:
+            # Known limitation: two falls within FALL_MARKER_SECONDS of each
+            # other would have the later one overwrite the earlier one's
+            # banner frames here, cutting the first banner short. Not worth
+            # guarding for v0 -- falls that close together are unusual.
+            for f in range(fall.transition_frame, fall.transition_frame + fall_marker_frames):
+                self.fall_for_frame[f] = fall
+
+        self.trail_len = max(1, int(round(COM_TRAIL_SECONDS * fps)))
+        self.hip_history: list[tuple[int, int]] = []
+
+
+def _annotate_frame(
+    frame: np.ndarray,
+    frame_idx: int,
     extraction: ExtractionResult,
     signals: SignalsResult,
-    output_path: Path,
+    state: _AnnotationState,
+    width: int,
+    height: int,
 ) -> None:
+    if frame_idx >= extraction.n_frames:
+        return
+
+    kp_frame = extraction.keypoints[frame_idx]
+    if extraction.detected[frame_idx]:
+        _draw_skeleton(frame, kp_frame, width, height)
+        _draw_hip_offset(frame, kp_frame, width, height)
+
+    hip_x, hip_y = signals.hip_center[frame_idx]
+    if np.isnan(hip_x) or np.isnan(hip_y):
+        # Gap too long (or touching a clip edge) to interpolate -- see
+        # fill_short_gaps in util.py, used by signals.py. Break the trail
+        # here instead of drawing a straight line across frames where we
+        # genuinely don't know where the hips were.
+        state.hip_history.clear()
+    else:
+        hip_px = _to_px(hip_x, hip_y, width, height)
+        state.hip_history.append(hip_px)
+        if len(state.hip_history) > state.trail_len:
+            state.hip_history.pop(0)
+        _draw_com_trail(frame, state.hip_history)
+
+    on_wall = bool(signals.on_wall[frame_idx])
+    is_stalled = frame_idx in state.stall_frames
+    attempt_idx = state.attempt_for_frame.get(frame_idx)
+    _draw_status(frame, on_wall, is_stalled, attempt_idx)
+
+    fall = state.fall_for_frame.get(frame_idx)
+    if fall is not None:
+        _draw_fall_banner(frame, fall)
+
+
+def _dim_frame(frame: np.ndarray, factor: float) -> np.ndarray:
+    """A darkened copy of frame (never mutates it, never exceeds its values)."""
+    return (frame.astype(np.float32) * factor).astype(np.uint8)
+
+
+def _render_video(
+    video_path: Path,
+    output_path: Path,
+    output_size: tuple[int, int],
+    fps: float,
+    process_frame: Callable[[np.ndarray, int], np.ndarray],
+) -> None:
+    """Shared read/process/write loop for both render_overlay and render_ghost_view."""
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise RuntimeError(f"could not open video: {video_path}")
 
-    width, height, fps = extraction.width, extraction.height, extraction.fps
     fourcc = cv2.VideoWriter.fourcc(*"mp4v")
-    writer = cv2.VideoWriter(str(output_path), fourcc, fps, (width, height))
-
-    attempt_for_frame: dict[int, int] = {}
-    stall_frames: set[int] = set()
-    for idx, attempt in enumerate(signals.attempts):
-        for f in range(attempt.start_frame, attempt.end_frame):
-            attempt_for_frame[f] = idx
-        for stall in attempt.stalls:
-            stall_frames.update(range(stall.start_frame, stall.end_frame))
-
-    fall_marker_frames = max(1, int(round(FALL_MARKER_SECONDS * fps)))
-    fall_for_frame: dict[int, FallEvent] = {}
-    for fall in signals.falls:
-        # Known limitation: two falls within FALL_MARKER_SECONDS of each
-        # other would have the later one overwrite the earlier one's banner
-        # frames here, cutting the first banner short. Not worth guarding
-        # for v0 -- falls that close together are an unusual sequence.
-        for f in range(fall.transition_frame, fall.transition_frame + fall_marker_frames):
-            fall_for_frame[f] = fall
-
-    trail_len = max(1, int(round(COM_TRAIL_SECONDS * fps)))
-    hip_history: list[tuple[int, int]] = []
+    writer = cv2.VideoWriter(str(output_path), fourcc, fps, output_size)
 
     frame_idx = 0
     while True:
@@ -142,37 +201,49 @@ def render_overlay(
         if not ret:
             break
 
-        if frame_idx < extraction.n_frames:
-            kp_frame = extraction.keypoints[frame_idx]
-            if extraction.detected[frame_idx]:
-                _draw_skeleton(frame, kp_frame, width, height)
-                _draw_hip_offset(frame, kp_frame, width, height)
-
-            hip_x, hip_y = signals.hip_center[frame_idx]
-            if np.isnan(hip_x) or np.isnan(hip_y):
-                # Gap too long (or touching a clip edge) to interpolate -- see
-                # fill_short_gaps in util.py, used by signals.py. Break the
-                # trail here instead of drawing a straight line across frames
-                # where we genuinely don't know where the hips were.
-                hip_history.clear()
-            else:
-                hip_px = _to_px(hip_x, hip_y, width, height)
-                hip_history.append(hip_px)
-                if len(hip_history) > trail_len:
-                    hip_history.pop(0)
-                _draw_com_trail(frame, hip_history)
-
-            on_wall = bool(signals.on_wall[frame_idx])
-            is_stalled = frame_idx in stall_frames
-            attempt_idx = attempt_for_frame.get(frame_idx)
-            _draw_status(frame, on_wall, is_stalled, attempt_idx)
-
-            fall = fall_for_frame.get(frame_idx)
-            if fall is not None:
-                _draw_fall_banner(frame, fall)
-
-        writer.write(frame)
+        writer.write(process_frame(frame, frame_idx))
         frame_idx += 1
 
     cap.release()
     writer.release()
+
+
+def render_overlay(
+    video_path: Path,
+    extraction: ExtractionResult,
+    signals: SignalsResult,
+    output_path: Path,
+) -> None:
+    width, height, fps = extraction.width, extraction.height, extraction.fps
+    state = _AnnotationState(signals, fps)
+
+    def process_frame(frame: np.ndarray, frame_idx: int) -> np.ndarray:
+        _annotate_frame(frame, frame_idx, extraction, signals, state, width, height)
+        return frame
+
+    _render_video(video_path, output_path, (width, height), fps, process_frame)
+
+
+def render_ghost_view(
+    video_path: Path,
+    extraction: ExtractionResult,
+    signals: SignalsResult,
+    output_path: Path,
+) -> None:
+    """Side-by-side: original footage next to skeleton-only, faintly under it.
+
+    Both variants from the project doc in one render: the left half is the
+    untouched original ("next to"), the right half is the annotations drawn
+    over a dimmed copy of the same frame rather than solid black ("faintly
+    under"), so the pose is still legible against real footage without the
+    visual clutter of the full-brightness original behind it.
+    """
+    width, height, fps = extraction.width, extraction.height, extraction.fps
+    state = _AnnotationState(signals, fps)
+
+    def process_frame(frame: np.ndarray, frame_idx: int) -> np.ndarray:
+        ghost = _dim_frame(frame, GHOST_DIM_FACTOR)
+        _annotate_frame(ghost, frame_idx, extraction, signals, state, width, height)
+        return np.hstack([frame, ghost])
+
+    _render_video(video_path, output_path, (width * 2, height), fps, process_frame)
