@@ -3,11 +3,9 @@ __pycache__/
 *.pyc
 .python-version
 
-# generated outputs (large, regenerable)
 output/
 
-# downloaded model bundle (re-fetched by README's setup step)
 models/
 
-# user's personal footage -- never commit real people's video
+# Personal footage: never commit.
 samples/
