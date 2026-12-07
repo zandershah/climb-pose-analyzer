@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Force opencv-python-headless to win the cv2 install-order race
+        # mediapipe's transitive dep opencv-contrib-python and our direct dep
+        # opencv-python-headless both write to the same cv2/ path in
+        # site-packages; whichever installs last wins, and uv doesn't order
+        # or track this. Reproduced locally: 4/4 clean `uv sync` runs left
+        # the GUI-linked contrib build in place, which fails to import on a
+        # GitHub Actions runner with `ImportError: libxcb.so.1`. See the
+        # README's "cv2 import needs a GTK/X11 chain we don't want" section.
+        run: uv run --reinstall-package opencv-python-headless python -c "import cv2"
+
+      - name: Run tests
+        run: uv run pytest tests/
