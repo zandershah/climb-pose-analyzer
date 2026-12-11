@@ -1,4 +1,4 @@
-"""End-to-end v0 pipeline: video in, annotated video + JSON summary out."""
+"""Analyze a climbing video: writes an annotated copy and a JSON summary."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from .extract import ExtractionResult, extract_keypoints
 from .limb_usage import LimbUsage
 from .overlay import render_ghost_view, render_overlay
 from .signals import SignalsResult, compute_signals
+from .tracking import reject_false_detections
 
 
 def _summarize_limb_usage(limb_usage: LimbUsage) -> dict:
@@ -29,13 +30,13 @@ def _summarize_limb_usage(limb_usage: LimbUsage) -> dict:
 
 def _summarize(signals: SignalsResult) -> dict:
     return {
-        "falls": [
+        "drops": [
             {
-                "transition_time": round(f.transition_time, 2),
-                "confidence": f.confidence,
-                "peak_drop_speed": round(f.peak_drop_speed, 2) if f.peak_drop_speed is not None else None,
+                "transition_time": round(d.transition_time, 2),
+                "confidence": d.confidence,
+                "peak_drop_speed": round(d.peak_drop_speed, 2) if d.peak_drop_speed is not None else None,
             }
-            for f in signals.falls
+            for d in signals.drops
         ],
         "num_attempts": len(signals.attempts),
         "attempts": [
@@ -44,7 +45,7 @@ def _summarize(signals: SignalsResult) -> dict:
                 "end_time": round(a.end_time, 2),
                 "duration": round(a.duration, 2),
                 "peak_time": round(a.peak_time, 2),
-                "movement_efficiency": round(a.movement_efficiency, 3),
+                "path_directness": round(a.path_directness, 3),
                 "net_vertical_gain": round(a.net_vertical_gain, 4),
                 "ascent_path_length": round(a.ascent_path_length, 4),
                 "limb_usage": _summarize_limb_usage(a.limb_usage),
@@ -75,6 +76,7 @@ def run(video_path: Path, output_dir: Path, cache_keypoints: bool = True, ghost_
         if cache_keypoints:
             extraction.save(cache_path)
 
+    extraction = reject_false_detections(extraction)
     signals = compute_signals(extraction)
 
     overlay_path = output_dir / f"{stem}_overlay.mp4"

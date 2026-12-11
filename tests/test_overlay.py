@@ -12,9 +12,6 @@ class TestDimFrame:
         assert np.all(dimmed == 50)
 
     def test_never_exceeds_original_value(self):
-        # Guards against the uint8 cast ever wrapping/overflowing -- factor
-        # < 1 and the upcast-to-float32-before-multiply means this should
-        # never happen, but it's cheap to pin down directly.
         frame = np.full((2, 2, 3), 255, dtype=np.uint8)
         dimmed = _dim_frame(frame, GHOST_DIM_FACTOR)
         assert np.all(dimmed <= frame)
@@ -27,9 +24,6 @@ class TestDimFrame:
 
 class TestGhostComposition:
     def test_hstack_puts_original_on_the_left(self):
-        # Pins down the compositing order render_ghost_view relies on:
-        # np.hstack([frame, ghost]) -- original footage first (left half),
-        # annotated/dimmed copy second (right half).
         frame = np.zeros((2, 2, 3), dtype=np.uint8)
         ghost = np.full((2, 2, 3), 255, dtype=np.uint8)
 
