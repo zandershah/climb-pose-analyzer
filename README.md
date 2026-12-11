@@ -8,7 +8,6 @@ one climber per video and does not detect holds or routes.
 
 ```
 uv sync
-direnv allow
 mkdir -p models
 curl -sL -o models/pose_landmarker_lite.task \
   "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task"
@@ -18,15 +17,12 @@ Run the tests, which need neither the model nor a video, with `uv run pytest`.
 
 ### Import errors
 
-- **`libEGL.so.1` not found (NixOS):** MediaPipe needs it even on the CPU. `.envrc`
-  points at a `libglvnd` store path, which garbage collection can remove. The lasting
-  fix is adding `libglvnd` to `nix-ld.libraries`.
-- **`libxcb.so.1` or `libgthread` not found:** MediaPipe installs
-  `opencv-contrib-python`, which can overwrite the headless `cv2`. Restore it with:
+If `cv2` fails on `libxcb.so.1` or `libgthread`, MediaPipe's `opencv-contrib-python` has
+overwritten the headless build. Restore it with:
 
-  ```
-  uv run --reinstall-package opencv-python-headless python -c "import cv2"
-  ```
+```
+uv run --reinstall-package opencv-python-headless python -c "import cv2"
+```
 
 ## Usage
 
