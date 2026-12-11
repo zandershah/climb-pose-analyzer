@@ -4,6 +4,9 @@ Finds the climber's pose in a recorded bouldering video, draws a skeleton over i
 and measures attempts, stalls, drops, path directness and limb use. It handles
 one climber per video and does not detect holds or routes.
 
+Keep the camera still and do not zoom. Attempts are found from hip height in the picture, so
+camera movement can split an attempt or add a false drop.
+
 ## Setup
 
 ```

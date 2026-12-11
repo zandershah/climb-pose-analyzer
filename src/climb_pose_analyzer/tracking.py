@@ -15,15 +15,16 @@ def reject_false_detections(
     extraction: ExtractionResult,
     min_run_seconds: float = 0.5,
     max_drop_speed: float = 20.0,
+    max_climb_speed: float = 0.5,
     max_flicker_frames: int = 10,
 ) -> ExtractionResult:
-    """Blank short detection runs unless they continue a drop.
+    """Blank short detection runs that the climber could not have moved to.
 
     The model briefly places skeletons on holds when it loses the climber. Its
     visibility score stays near 1.0 for these, so it cannot be used to filter them.
-    Fast drops also break tracking into short runs, so a short run is kept when the
-    hips are level with or below the last accepted position and reachable at
-    max_drop_speed (torso lengths per second). This also accepts a short false
+    A run with under min_run_seconds of detected frames is kept only if it is near the
+    last accepted position, allowing for max_climb_speed, or below it and reachable at
+    max_drop_speed (both in torso lengths per second). This also accepts a short false
     detection below the climber.
     """
     if not extraction.detected.any():
@@ -49,13 +50,16 @@ def reject_false_detections(
         runs.append((start, end))
 
     for start, end in runs:
-        if end - start < min_run:
-            continues_drop = False
+        if extraction.detected[start:end].sum() < min_run:
+            plausible = False
             if last is not None:
                 move = hips[start] - hips[last]
-                reach = max_drop_speed * torso * (start - last) / extraction.fps
-                continues_drop = move[1] >= 0 and np.linalg.norm(move) <= reach
-            if not continues_drop:
+                distance = np.linalg.norm(move) / torso
+                elapsed = (start - last) / extraction.fps
+                same_place = distance <= 0.5 + max_climb_speed * elapsed
+                continues_drop = move[1] >= 0 and distance <= max_drop_speed * elapsed
+                plausible = same_place or continues_drop
+            if not plausible:
                 detected[start:end] = False
                 continue
         last = end - 1

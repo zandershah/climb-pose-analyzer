@@ -63,3 +63,16 @@ def test_flicker_during_an_ascent_is_kept():
 def test_flickering_false_detection_is_rejected():
     extraction = _extraction([0.5] * 30 + LOST + [0.3, 0.3, np.nan, 0.3, 0.3] + LOST + [0.5] * 30)
     assert reject_false_detections(extraction).detected.sum() == 60
+
+
+def test_losses_longer_than_the_flicker_limit_during_an_ascent_are_kept():
+    hip_y = np.linspace(0.8, 0.5, 240)
+    hip_y[(np.arange(240) >= 30) & (np.arange(240) % 24 >= 12)] = np.nan
+    extraction = _extraction(list(hip_y))
+    assert reject_false_detections(extraction).detected.sum() == extraction.detected.sum()
+
+
+def test_scattered_false_frames_do_not_add_up_to_a_long_run():
+    scattered = ([0.2] + [np.nan] * 9) * 3
+    extraction = _extraction([0.5] * 30 + LOST + scattered + [0.5] * 30)
+    assert reject_false_detections(extraction).detected.sum() == 60
