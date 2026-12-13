@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from climb_pose_analyzer.replay.analyze import ClipAnalysis, WallPicture, analyze_clip, wall_picture_from
-from climb_pose_analyzer.replay.climber import attempt_end, drops, follow, rests
+from climb_pose_analyzer.replay.climber import attempt_end, attempt_rests, drops, follow
 from climb_pose_analyzer.replay.compare import compare
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -48,7 +48,7 @@ def analysis_for(problem: str, name: str, picture: WallPicture, fresh: bool) -> 
     t = time.time()
     a = analyze_clip(clip_path(name), picture, MODEL)
     a.save(path)
-    print(f"  analysed {name}: {len(a.people) / a.fps:.1f} s of video in {time.time() - t:.0f} s")
+    print(f"  analysed {name}: {a.times[-1]:.1f} s of video in {time.time() - t:.0f} s")
     return a
 
 
@@ -81,12 +81,12 @@ def main() -> int:
             check(a.placed_fraction >= MIN_PLACED, f"{name}: {a.placed_fraction:.0%} of frames placed on the wall")
             t, x, y = c["seed"]
             if x == 0 and y == 0:
-                i = int(round(t * a.fps))
+                i = a.frame_at(t)
                 found = np.flatnonzero(np.isfinite(a.people[i, :, 0, 0]))
                 hips = a.people[i, found[0], [23, 24], :2].mean(0)
                 x, y = float(hips[0]), float(hips[1])
             cl = follow(a, t, (x, y))
-            climbers[name], all_rests[name] = cl, rests(cl)
+            climbers[name], all_rests[name] = cl, attempt_rests(cl)
             check(cl.followed_fraction >= 0.7, f"{name}: climber followed in {cl.followed_fraction:.0%} of frames")
             found = drops(cl)
             end = attempt_end(cl)

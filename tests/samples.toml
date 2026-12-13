@@ -27,5 +27,5 @@ shared_hands = [{ a = "IMG_2571", b = "IMG_2572", b_from = 66, min = 6 }]
 
 [white]
 wall = { clip = "IMG_2569", time = 21.3 }
-clips.IMG_2574 = { seed = [12.1, 441, 465], end = 25.8 }
+clips.IMG_2574 = { seed = [12.1, 441, 465], end = 25.4 }
 clips.IMG_2570 = { seed = [17.1, 348, 497] }

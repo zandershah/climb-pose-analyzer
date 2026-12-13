@@ -87,6 +87,11 @@ def find_split(a: list[Rest], b: list[Rest], after_a: float, after_b: float, rad
 
 
 def compare(a: list[Rest], b: list[Rest], torso: float) -> Comparison:
+    """Compares the rests of two attempts, normally from climber.attempt_rests.
+
+    The result can depend on the order when one hold matches several rests, so pass the attempt
+    being compared against (the best so far) as a and the new attempt as b.
+    """
     radius = SAME_HOLD_TORSOS * torso
     ha, hb = hand_rests(a), hand_rests(b)
     pairs = shared_sequence(ha, hb, radius)

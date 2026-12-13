@@ -4,7 +4,7 @@ import pytest
 from climb_pose_analyzer.landmarks import LEFT_HIP, LEFT_SHOULDER, RIGHT_HIP, RIGHT_SHOULDER
 from climb_pose_analyzer.replay import wall
 from climb_pose_analyzer.replay.analyze import ClipAnalysis
-from climb_pose_analyzer.replay.climber import Climber, Rest, attempt_end, drops, follow, rests
+from climb_pose_analyzer.replay.climber import Climber, Rest, attempt_end, attempt_rests, drops, follow, rests
 from climb_pose_analyzer.replay.compare import compare, find_split, shared_sequence
 
 FPS = 30.0
@@ -31,7 +31,7 @@ def clip_of(tracks: list[np.ndarray]) -> ClipAnalysis:
         for i in range(n):
             if np.isfinite(t[i, 0]):
                 people[i, j] = body(*t[i])
-    return ClipAnalysis(FPS, (720, 1280), people, np.tile(np.eye(3), (n, 1, 1)))
+    return ClipAnalysis(np.arange(n) / FPS, (720, 1280), people, np.tile(np.eye(3), (n, 1, 1)))
 
 
 def climber_of(hips: np.ndarray, limbs: dict[int, np.ndarray] | None = None) -> Climber:
@@ -41,7 +41,7 @@ def climber_of(hips: np.ndarray, limbs: dict[int, np.ndarray] | None = None) -> 
     for idx, track in (limbs or {}).items():
         xy[:, idx] = track
     xy[np.isnan(hips[:, 0])] = np.nan
-    return Climber(FPS, xy, np.full((n, 33), 0.9), TORSO, np.zeros(n, int))
+    return Climber(np.arange(n) / FPS, xy, np.full((n, 33), 0.9), TORSO, np.zeros(n, int))
 
 
 class TestChain:
@@ -102,6 +102,26 @@ class TestFollow:
         c = follow(clip_of([climber, passerby]), 0.5, (300, 600))
         assert (c.pick[31:40] == -1).all()
 
+    def test_tap_far_from_everyone_is_refused(self):
+        n = 30
+        bystander = np.column_stack([np.full(n, 600.0), np.full(n, 900.0)])
+        with pytest.raises(ValueError, match="near the tapped point"):
+            follow(clip_of([bystander]), 0.5, (100, 100))
+
+    def test_tap_on_a_missed_frame_uses_a_nearby_one(self):
+        n = 60
+        climber = np.column_stack([np.full(n, 300.0), np.full(n, 600.0)])
+        climber[14:17] = np.nan
+        bystander = np.column_stack([np.full(n, 1000.0), np.full(n, 600.0)])
+        c = follow(clip_of([bystander, climber]), 15 / FPS, (300, 600))
+        assert set(c.pick[c.pick >= 0]) == {1}
+
+    def test_tap_on_an_unplaced_frame(self):
+        clip = clip_of([np.column_stack([np.full(10, 300.0), np.full(10, 600.0)])])
+        clip.to_wall[5] = np.nan
+        with pytest.raises(ValueError, match="could not be placed"):
+            follow(clip, 5 / FPS, (300, 600))
+
     def test_nobody_at_the_seed(self):
         with pytest.raises(ValueError):
             follow(clip_of([np.full((10, 2), np.nan)]), 0.1, (0, 0))
@@ -141,6 +161,12 @@ class TestDrops:
         hy = np.concatenate([np.full(60, 400.0), np.linspace(400, 560, 10)])
         assert len(drops(climber_of(np.column_stack([np.full(len(hy), 300.0), hy])))) == 1
 
+    def test_fall_at_the_end_with_a_missed_frame_is_still_a_drop(self):
+        hy = np.concatenate([np.full(60, 400.0), np.linspace(400, 560, 10)])
+        hy[-3] = np.nan
+        hips = np.column_stack([np.where(np.isnan(hy), np.nan, 300.0), hy])
+        assert len(drops(climber_of(hips))) == 1
+
     def test_attempt_ends_at_the_last_drop(self):
         hy = np.concatenate([np.full(60, 400.0), np.full(30, 900.0), np.full(90, 400.0), np.full(30, 900.0)])
         assert attempt_end(climber_of(np.column_stack([np.full(len(hy), 300.0), hy]))) == pytest.approx(179 / FPS, abs=0.2)
@@ -158,6 +184,30 @@ def test_still_hand_makes_a_rest():
     assert len(rs) == 1
     assert rs[0].start == pytest.approx(20 / FPS, abs=0.15) and rs[0].end == pytest.approx(50 / FPS, abs=0.15)
     assert rs[0].xy == pytest.approx([240, 380], abs=1)
+
+
+def test_attempt_rests_leave_out_the_mat_and_after_the_end():
+    hy = np.concatenate([np.full(60, 900.0), np.full(90, 400.0), np.full(60, 900.0)])
+    hips = np.column_stack([np.full(len(hy), 300.0), hy])
+    hand = np.column_stack([np.full(len(hy), 260.0), np.where(hy > 800, hy + 20, hy - 100)])
+    c = climber_of(hips, {15: hand, 17: hand, 19: hand})
+    starts = [r.start for r in attempt_rests(c) if r.limb == "LH"]
+    assert starts and all(60 / FPS - 0.2 <= s < 150 / FPS for s in starts)
+
+
+def test_raised_hand_at_a_low_start_is_kept():
+    hy = np.concatenate([np.full(60, 860.0), np.full(30, 900.0)])
+    hips = np.column_stack([np.full(len(hy), 300.0), hy])
+    hand = np.column_stack([np.full(len(hy), 260.0), hy - 120])
+    c = climber_of(hips, {15: hand, 17: hand, 19: hand})
+    assert any(r.limb == "LH" for r in attempt_rests(c))
+
+
+def test_hand_hanging_while_standing_is_left_out():
+    hips = np.column_stack([np.full(90, 300.0), np.full(90, 900.0)])
+    hand = np.column_stack([np.full(90, 260.0), np.full(90, 920.0)])
+    c = climber_of(hips, {15: hand, 17: hand, 19: hand})
+    assert not any(r.limb == "LH" for r in attempt_rests(c))
 
 
 def rest(limb, start, end, x, y=0.0, vis=0.9):
