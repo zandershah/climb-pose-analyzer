@@ -108,21 +108,33 @@ def process(store: Store, analyzer: Analyzer, attempt_id: int) -> None:
     if a is None:
         return
     store.set_status(a.id, ANALYZING)
+    wall = store.wall_path(a.problem_id)
+    made_wall = False
+
+    def drop_new_wall() -> None:
+        # A wall picture from a clip that fails would make every later clip fail against it:
+        # the next clip makes a new one instead.
+        if made_wall:
+            for suffix in (".jpg", ".npz"):
+                wall.with_suffix(suffix).unlink(missing_ok=True)
+
     try:
-        wall = store.wall_path(a.problem_id)
         if wall.with_suffix(".npz").exists():
             picture = WallPicture.load(wall)
         else:
             picture = analyzer.wall_picture(store.clip_path(a))
             wall.parent.mkdir(parents=True, exist_ok=True)
             picture.save(wall)
+            made_wall = True
         clip = analyzer.analyze(store.clip_path(a), picture)
     except Exception as e:  # a clip that cannot be read must not stop the worker
         log.exception("attempt %s failed", a.id)
+        drop_new_wall()
         store.set_status(a.id, FAILED, f"could not analyse the clip: {e}")
         return
     clip.save(store.analysis_path(a.id))
     if clip.placed_fraction < MIN_PLACED:
+        drop_new_wall()
         store.set_status(
             a.id, FAILED, f"only {clip.placed_fraction:.0%} of the clip could be lined up with the wall picture: is it the same problem?"
         )

@@ -45,6 +45,7 @@ const LIMBS = { LH: "left hand", RH: "right hand", LF: "left foot", RF: "right f
 const STATUS = { queued: "waiting", analyzing: "analysing", needs_tap: "which one is you?", done: "ready", failed: "failed" };
 const main = document.getElementById("main");
 let timer = null;
+let uploading = false;
 
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -79,6 +80,17 @@ function screen(title, back, ...kids) {
 
 function poll(fn, ms = 3000) { clearTimeout(timer); timer = setTimeout(fn, ms); }
 
+// Checks every few seconds and redraws only when a status has changed and no upload is running,
+// so a redraw never replaces the upload bar, an error message or a playing video.
+function watch(url, statuses, redraw) {
+  poll(async () => {
+    try {
+      if (!uploading && statuses(await api(url)) !== statuses.current) return redraw();
+    } catch {}
+    watch(url, statuses, redraw);
+  });
+}
+
 async function home() {
   const problems = await api("/api/problems");
   const input = h("input", { type: "text", placeholder: "New problem, e.g. pink V4 by the door", maxlength: 100 });
@@ -103,6 +115,7 @@ function upload(problemId, file, bar, err, done) {
   const x = new XMLHttpRequest();
   x.open("POST", `/api/problems/${problemId}/attempts`);
   x.upload.onprogress = e => { if (e.lengthComputable) bar.value = e.loaded / e.total; };
+  x.onloadend = () => { uploading = false; };
   x.onload = () => {
     bar.hidden = true;
     if (x.status === 201) done(JSON.parse(x.responseText));
@@ -110,6 +123,7 @@ function upload(problemId, file, bar, err, done) {
   };
   x.onerror = () => { bar.hidden = true; err.textContent = "Upload failed: no connection. The clip is still in Photos; add it again later."; };
   bar.hidden = false; bar.value = 0; err.textContent = "";
+  uploading = true;
   x.send(form);
 }
 
@@ -134,7 +148,9 @@ async function problem(id) {
           a.sent ? h("span", { class: "badge sent" }, "sent") : null),
         h("span", { class: "muted" }, a.status === "done" ? (a.end != null ? `ends at ${secs(a.end)}` : "ready") : STATUS[a.status])))))
       : h("p", { class: "muted" }, "No attempts yet. Film one, or add a clip from Photos."));
-  if (p.attempts.some(a => a.status === "queued" || a.status === "analyzing")) poll(() => problem(id));
+  const statuses = d => d.attempts.map(a => a.status).join();
+  statuses.current = statuses(p);
+  watch(`/api/problems/${id}`, statuses, () => problem(id));
 }
 
 function lastSeconds(id) {
@@ -197,7 +213,9 @@ async function attempt(id, compareWith) {
     screen(`Attempt ${a.number}`, back,
       h("p", {}, a.status === "queued" ? "Waiting for the clip before it." : "Analysing. This takes a few minutes; you can add the next attempt meanwhile."),
       h("p", { class: "muted" }, "The last seconds of the clip:"), lastSeconds(a.id));
-    return poll(() => attempt(id, compareWith));
+    const status = d => d.status;
+    status.current = a.status;
+    return watch(`/api/attempts/${id}`, status, () => attempt(id, compareWith));
   }
   if (a.status === "failed") return screen(`Attempt ${a.number}`, back, h("p", { class: "error" }, a.reason || "Failed."), lastSeconds(a.id));
 

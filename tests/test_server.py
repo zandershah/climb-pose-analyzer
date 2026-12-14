@@ -187,6 +187,18 @@ class TestApi:
         assert a["status"] == FAILED
         assert "20%" in a["reason"]
 
+    def test_a_failed_first_clip_does_not_keep_its_wall_picture(self, setup):
+        client, store, analyzer, worker = setup
+        analyzer.clips[b"elsewher"] = clip_of([climb()], placed=0.2)
+        analyzer.clips[b"clip-one"] = clip_of([climb()])
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        upload(client, worker, p["id"], b"elsewher")
+        assert not store.wall_path(p["id"]).with_suffix(".npz").exists()
+        assert upload(client, worker, p["id"], b"clip-one")["status"] == DONE
+        assert analyzer.walls == 2
+        upload(client, worker, p["id"], b"elsewher")
+        assert store.wall_path(p["id"]).with_suffix(".npz").exists()
+
     def test_an_unreadable_clip_fails_and_the_next_one_still_runs(self, setup):
         client, _, analyzer, worker = setup
         analyzer.clips[b"clip-one"] = clip_of([climb()])
