@@ -141,7 +141,7 @@ async function problem(id) {
   bar.hidden = !(uploading && uploadFor === id);
   const picker = capture => {
     const input = h("input", { type: "file", accept: "video/*", capture: capture ? "environment" : false,
-      onchange: () => { if (input.files[0]) upload(id, input.files[0], bar, err, () => problem(id)); } });
+      onchange: () => { if (input.files[0]) upload(id, input.files[0], bar, err, () => { if (location.hash === `#/p/${id}`) problem(id); }); } });
     return input;
   };
   const film = picker(true), photos = picker(false);
