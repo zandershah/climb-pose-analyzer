@@ -1,0 +1,31 @@
+# Results confirmed by eye on the user's clips, checked by scripts/check_samples.py.
+# The clips are personal footage and stay in samples/, which git ignores.
+# Seeds are the climber's hips in the clip's own frame, scaled to a 1280 px long side,
+# standing in for the tap on "which one is you?".
+# end = when the clip's attempt ends (its last drop). The app takes one attempt per clip; IMG_2572
+# holds two, and the end of the first is listed under known_ends.
+# known_ends = confirmed results the analysis does not get yet; the check reports when it starts to.
+
+[pink]
+wall = { clip = "IMG_2427", time = 8.5 }
+clips.IMG_2426 = { seed = [9.4, 0, 0], end = 19.0 }
+clips.IMG_2427 = { seed = [3.8, 0, 0], end = 12.5 }
+compare = [{ a = "IMG_2426", b = "IMG_2427", split_limb = "LF", leaves = "b", b_leaves_at = 9.1 }]
+
+[purple]
+wall = { clip = "IMG_2580", time = 26.3 }
+clips.IMG_2577 = { seed = [14.9, 250, 528], end = 33.5 }
+clips.IMG_2578 = { seed = [22.8, 310, 497], end = 54.8 }
+clips.IMG_2579 = { seed = [14.4, 278, 464], end = 39.4 }
+clips.IMG_2580 = { seed = [13.1, 368, 444], end = 33.8 }
+
+[yellow]
+wall = { clip = "IMG_2569", time = 21.3 }
+clips.IMG_2571 = { seed = [26.6, 385, 486], end = 38.3 }
+clips.IMG_2572 = { seed = [28.3, 365, 493], end = 98.8, known_ends = [37.1] }
+shared_hands = [{ a = "IMG_2571", b = "IMG_2572", b_from = 66, min = 6 }]
+
+[white]
+wall = { clip = "IMG_2569", time = 21.3 }
+clips.IMG_2574 = { seed = [12.1, 441, 465], end = 25.4 }
+clips.IMG_2570 = { seed = [17.1, 348, 497] }

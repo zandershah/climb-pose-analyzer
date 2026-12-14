@@ -65,3 +65,20 @@ Speeds are in torso lengths per second. Distances are in frame heights.
     counts are approximate. `hand_asymmetry` and `foot_asymmetry` are
     (right - left) / (right + left) distance over frames where both limbs are visible,
     so negative means the left moved more.
+
+## Ghost replay analysis
+
+`climb_pose_analyzer.replay` compares attempts at one problem filmed from different places. It
+places every frame on one picture of the wall, follows the climber from a tapped point, and finds
+where hands and feet rest, where an attempt ends, and where two attempts split. Unlike the tool
+above, it works with a moving camera and with other people in the picture. It needs the heavy
+model:
+
+```
+curl -sL -o models/pose_landmarker_heavy.task \
+  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task"
+```
+
+`uv run python scripts/check_samples.py` runs it on the sample clips in `samples/` and checks the
+results confirmed by eye in `tests/samples.toml`. The clips are personal footage, so this runs on
+devbox and not in CI. Analyses are cached in `output/replay/`; `--fresh` redoes them.
