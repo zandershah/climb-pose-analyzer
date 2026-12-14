@@ -46,6 +46,12 @@ const STATUS = { queued: "waiting", analyzing: "analysing", needs_tap: "which on
 const main = document.getElementById("main");
 let timer = null;
 let uploading = false;
+// One upload bar and error line for the whole page, put back into each redrawn problem screen, so a
+// redraw (or a file picked from an input that a redraw replaced) never loses the upload's progress
+// or its error.
+const uploadBar = h("progress", { max: 1, value: 0, hidden: true });
+const uploadErr = h("p", { class: "error" });
+let uploadFor = null;
 
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -124,13 +130,15 @@ function upload(problemId, file, bar, err, done) {
   x.onerror = () => { bar.hidden = true; err.textContent = "Upload failed: no connection. The clip is still in Photos; add it again later."; };
   bar.hidden = false; bar.value = 0; err.textContent = "";
   uploading = true;
+  uploadFor = problemId;
   x.send(form);
 }
 
 async function problem(id) {
   const p = await api(`/api/problems/${id}`);
-  const bar = h("progress", { max: 1, value: 0, hidden: true });
-  const err = h("p", { class: "error" });
+  const bar = uploadBar, err = uploadErr;
+  if (uploadFor !== id) err.textContent = "";
+  bar.hidden = !(uploading && uploadFor === id);
   const picker = capture => {
     const input = h("input", { type: "file", accept: "video/*", capture: capture ? "environment" : false,
       onchange: () => { if (input.files[0]) upload(id, input.files[0], bar, err, () => problem(id)); } });
