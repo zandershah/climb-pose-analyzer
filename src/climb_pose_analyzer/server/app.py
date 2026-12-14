@@ -1,0 +1,277 @@
+"""The ghost replay web server: a JSON API and the phone page that uses it.
+
+Login is left to a proxy in front (pocket-id on the homelab): every request must carry the
+proxy's user header, or it is refused. The server listens on localhost by default, so only the
+proxy can reach it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import shutil
+from contextlib import asynccontextmanager
+from importlib import resources
+from pathlib import Path
+
+import cv2
+import numpy as np
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from pydantic import BaseModel, Field
+
+from ..replay.analyze import ClipAnalysis
+from ..replay.compare import Comparison
+from ..replay.video import frame_at
+from . import worker as w
+from .store import DONE, NEEDS_TAP, Attempt, Store
+
+VIDEO_SUFFIXES = {".mov", ".mp4", ".m4v", ".3gp", ".webm"}
+MAX_UPLOAD_BYTES = 2 * 1024**3
+_CHUNK = 1024 * 1024
+
+
+class NewProblem(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class Tap(BaseModel):
+    t: float
+    x: float
+    y: float
+
+
+class Sent(BaseModel):
+    sent: bool
+
+
+def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Remote-User", start_worker: bool = True) -> FastAPI:
+    """user_header=None turns the login check off, for running on one's own machine."""
+    worker = w.Worker(store, analyzer)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if start_worker:
+            worker.start()
+        yield
+        # The worker thread is a daemon: an analysis in progress is redone after a restart.
+
+    app = FastAPI(title="Ghost replay", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.worker = worker
+    app.state.store = store
+
+    @app.middleware("http")
+    async def require_login(request: Request, call_next):
+        if user_header is not None and not request.headers.get(user_header, "").strip():
+            return JSONResponse({"detail": "not logged in"}, status_code=401)
+        return await call_next(request)
+
+    def problem_or_404(problem_id: int):
+        p = store.problem(problem_id)
+        if p is None:
+            raise HTTPException(404, "no such problem")
+        return p
+
+    def attempt_or_404(attempt_id: int) -> Attempt:
+        a = store.attempt(attempt_id)
+        if a is None:
+            raise HTTPException(404, "no such attempt")
+        return a
+
+    def numbers(problem_id: int) -> dict[int, int]:
+        return {a.id: i + 1 for i, a in enumerate(store.attempts(problem_id))}
+
+    def attempt_json(a: Attempt, number: int) -> dict:
+        s = store.load_climber(a.id) if a.status == DONE else None
+        return {
+            "id": a.id,
+            "number": number,
+            "problem_id": a.problem_id,
+            "created": a.created,
+            "filename": a.filename,
+            "status": a.status,
+            "reason": a.reason,
+            "sent": a.sent,
+            "duration": s.duration if s else None,
+            "end": s.end if s else None,
+        }
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> str:
+        return resources.files(__package__).joinpath("static/index.html").read_text()
+
+    @app.get("/api/problems")
+    def list_problems() -> list[dict]:
+        out = []
+        for p in store.problems():
+            attempts = store.attempts(p.id)
+            out.append({"id": p.id, "name": p.name, "created": p.created, "attempts": len(attempts), "sent": any(a.sent for a in attempts)})
+        return out
+
+    @app.post("/api/problems", status_code=201)
+    def add_problem(body: NewProblem) -> dict:
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(422, "the name is empty")
+        p = store.add_problem(name)
+        return {"id": p.id, "name": p.name, "created": p.created}
+
+    @app.get("/api/problems/{problem_id}")
+    def get_problem(problem_id: int) -> dict:
+        p = problem_or_404(problem_id)
+        attempts = store.attempts(p.id)
+        best = w.best_attempt(store, p.id)
+        return {
+            "id": p.id,
+            "name": p.name,
+            "created": p.created,
+            "best": best.id if best else None,
+            "attempts": [attempt_json(a, i + 1) for i, a in enumerate(attempts)],
+        }
+
+    @app.post("/api/problems/{problem_id}/attempts", status_code=201)
+    def add_attempt(problem_id: int, file: UploadFile = File(...)) -> dict:
+        p = problem_or_404(problem_id)
+        name = Path(file.filename or "clip").name
+        ext = Path(name).suffix.lower()
+        if ext not in VIDEO_SUFFIXES:
+            raise HTTPException(415, f"not a video this app reads: {name}")
+        a = store.add_attempt(p.id, name, ext)
+        path = store.clip_path(a)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        size = 0
+        with path.open("wb") as out:
+            while chunk := file.file.read(_CHUNK):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    out.close()
+                    shutil.rmtree(path.parent)
+                    store.set_status(a.id, "failed", "the clip is over 2 GB")
+                    raise HTTPException(413, "the clip is over 2 GB")
+                out.write(chunk)
+        worker.submit(a.id)
+        return attempt_json(store.attempt(a.id), numbers(p.id)[a.id])
+
+    def load_analysis(a: Attempt) -> ClipAnalysis:
+        path = store.analysis_path(a.id)
+        if not path.exists():
+            raise HTTPException(409, "the clip has not been analysed yet")
+        return ClipAnalysis.load(path)
+
+    @app.get("/api/attempts/{attempt_id}")
+    def get_attempt(attempt_id: int, compare_with: int | None = None) -> dict:
+        a = attempt_or_404(attempt_id)
+        nums = numbers(a.problem_id)
+        out = attempt_json(a, nums[a.id])
+        if a.status in (NEEDS_TAP, DONE):
+            clip = load_analysis(a)
+            out["tap"] = {"t": w.tap_time(clip), "duration": float(clip.times[-1]), "width": clip.size[0], "height": clip.size[1]}
+        if a.status != DONE:
+            return out
+        s = store.load_climber(a.id)
+        out["drops"] = s.drops
+        if compare_with is not None:
+            ref = store.attempt(compare_with)
+            if ref is None or ref.problem_id != a.problem_id or ref.status != DONE or ref.id == a.id:
+                raise HTTPException(422, "compare_with must be another finished attempt at the same problem")
+        else:
+            ref = w.best_attempt(store, a.problem_id, other_than=a.id)
+        out["choices"] = [
+            {"id": b.id, "number": nums[b.id], "sent": b.sent} for b in store.attempts(a.problem_id) if b.status == DONE and b.id != a.id
+        ]
+        if ref is None:
+            out["comparison"] = None
+            return out
+        rs = store.load_climber(ref.id)
+        out["comparison"] = comparison_json(w.comparison(store, ref.id, a.id), ref, nums[ref.id], rs.end)
+        return out
+
+    @app.post("/api/attempts/{attempt_id}/tap")
+    def tap(attempt_id: int, body: Tap) -> dict:
+        a = attempt_or_404(attempt_id)
+        if a.status not in (NEEDS_TAP, DONE):
+            raise HTTPException(409, f"the attempt is {a.status}")
+        clip = load_analysis(a)
+        try:
+            w.finish(store, a.id, clip, body.t, (body.x, body.y))
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        return attempt_json(store.attempt(a.id), numbers(a.problem_id)[a.id])
+
+    @app.post("/api/attempts/{attempt_id}/sent")
+    def mark_sent(attempt_id: int, body: Sent) -> dict:
+        a = attempt_or_404(attempt_id)
+        store.set_sent(a.id, body.sent)
+        return attempt_json(store.attempt(a.id), numbers(a.problem_id)[a.id])
+
+    @app.get("/api/attempts/{attempt_id}/frame")
+    def frame(attempt_id: int, t: float, people: bool = False) -> Response:
+        """The clip's frame at t seconds as a JPEG, with numbered boxes around each person if asked."""
+        a = attempt_or_404(attempt_id)
+        clip = load_analysis(a)
+        i = clip.frame_at(t)
+        try:
+            img = frame_at(store.clip_path(a), i)
+        except (RuntimeError, ValueError) as e:
+            raise HTTPException(404, str(e)) from e
+        if people:
+            draw_people(img, clip.people[i])
+        ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        return Response(jpg.tobytes(), media_type="image/jpeg", headers={"X-Frame-Time": f"{clip.times[i]:.3f}"})
+
+    @app.get("/api/attempts/{attempt_id}/clip")
+    def clip_file(attempt_id: int) -> FileResponse:
+        a = attempt_or_404(attempt_id)
+        path = store.clip_path(a)
+        if not path.exists():
+            raise HTTPException(404, "the clip is missing")
+        return FileResponse(path, filename=a.filename)
+
+    return app
+
+
+def comparison_json(c: Comparison | None, ref: Attempt, ref_number: int, ref_end: float | None) -> dict | None:
+    if c is None:
+        return None
+    sp = c.split
+    return {
+        "reference": {"id": ref.id, "number": ref_number, "sent": ref.sent, "end": ref_end},
+        "shared_hands": [{"limb": ra.limb, "reference_t": ra.start, "attempt_t": rb.start} for ra, rb in c.shared_hands],
+        "split": None
+        if sp is None
+        else {
+            "limb": sp.limb,
+            "reference_on": [sp.a_start, sp.a_end],
+            "attempt_on": [sp.b_start, sp.b_end],
+            "leaves_first": "reference" if sp.leaves_first == "a" else "attempt",
+        },
+    }
+
+
+def draw_people(img: np.ndarray, people: np.ndarray) -> None:
+    for j, k in enumerate(people):
+        xy = k[:, :2][np.isfinite(k[:, 0])]
+        if len(xy) == 0:
+            continue
+        (x0, y0), (x1, y1) = xy.min(0).astype(int), xy.max(0).astype(int)
+        cv2.rectangle(img, (x0, y0), (x1, y1), (0, 220, 255), 3)
+        cv2.putText(img, str(j + 1), (x0 + 6, y0 + 36), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 220, 255), 3)
+
+
+def main() -> None:
+    import uvicorn
+
+    root = Path(__file__).resolve().parents[3]
+    p = argparse.ArgumentParser(description="Serve the ghost replay phone page.")
+    p.add_argument("--data-dir", type=Path, default=root / "data", help="where clips and results are kept (default: ./data)")
+    p.add_argument("--model", type=Path, default=root / "models" / "pose_landmarker_heavy.task")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--user-header", default="Remote-User", help="the header the login proxy sets to the user's name")
+    p.add_argument("--no-login", action="store_true", help="accept requests without the user header, for local use")
+    args = p.parse_args()
+    if not args.model.exists():
+        p.error(f"the pose model is missing: {args.model} (see the README)")
+    logging.basicConfig(level=logging.INFO)
+    app = create_app(Store(args.data_dir), w.PoseAnalyzer(args.model), None if args.no_login else args.user_header)
+    uvicorn.run(app, host=args.host, port=args.port)

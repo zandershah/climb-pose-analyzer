@@ -9,3 +9,6 @@ models/
 
 # Personal footage: never commit.
 samples/
+
+# The replay server's clips and results: personal footage.
+data/
