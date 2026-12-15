@@ -246,3 +246,18 @@ class TestCompare:
 
     def test_no_shared_hands_means_no_split(self):
         assert compare([rest("RH", 0, 2, 0)], [rest("RH", 0, 2, 900)], TORSO).split is None
+
+
+def test_frames_between_skips_to_the_start_and_keeps_clip_indices(tmp_path):
+    import cv2
+
+    from climb_pose_analyzer.replay.video import frames_between
+
+    video = tmp_path / "v.mp4"
+    out = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (64, 64))
+    for i in range(30):
+        out.write(np.full((64, 64, 3), i * 8, np.uint8))
+    out.release()
+    got = [(i, round(t, 2)) for i, t, _ in frames_between(video, 1.0, 2.0)]
+    assert got[0] == (10, 1.0) and got[-1] == (20, 2.0)
+    assert len(got) == 11

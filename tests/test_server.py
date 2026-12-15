@@ -52,12 +52,14 @@ class FakeAnalyzer:
     def __init__(self):
         self.clips: dict[bytes, ClipAnalysis] = {}
         self.walls = 0
+        self.trims: list[tuple[float, float | None]] = []
 
     def wall_picture(self, clip: Path) -> WallPicture:
         self.walls += 1
         return WallPicture(np.zeros((8, 8, 3), np.uint8), Features(np.zeros((0, 2), np.float32), np.zeros((0, 128), np.float32)))
 
-    def analyze(self, clip: Path, picture: WallPicture) -> ClipAnalysis:
+    def analyze(self, clip: Path, picture: WallPicture, start: float = 0.0, end: float | None = None) -> ClipAnalysis:
+        self.trims.append((start, end))
         key = clip.read_bytes()[:8]
         if key not in self.clips:
             raise RuntimeError("unreadable")
@@ -295,3 +297,63 @@ def test_the_player_opens_where_the_first_foot_leaves(a_on, b_on):
     leaves = min(a_on, b_on)
     assert p["reference"][i] == pytest.approx(3.0 + leaves, abs=0.06)
     assert p["attempt"][i] == pytest.approx(5.0 + leaves, abs=0.06)
+
+
+def test_a_trim_is_passed_to_the_analysis_and_checked(setup):
+    client, store, analyzer, worker = setup
+    analyzer.clips[b"clip-one"] = clip_of([climb()])
+    p = client.post("/api/problems", json={"name": "pink"}).json()
+    files = {"file": ("IMG_1.mov", b"clip-one and more")}
+    r = client.post(f"/api/problems/{p['id']}/attempts", files=files, data={"start": "12.5", "end": "40"})
+    assert r.status_code == 201
+    worker.wait_idle()
+    assert analyzer.trims == [(12.5, 40.0)]
+    assert store.attempt(r.json()["id"]).trim_start == 12.5
+    bad = client.post(f"/api/problems/{p['id']}/attempts", files=files, data={"start": "10", "end": "5"})
+    assert bad.status_code == 422
+
+
+def test_frames_of_a_trimmed_analysis_come_from_the_right_place(setup, tmp_path):
+    client, store, analyzer, worker = setup
+    video = tmp_path / "v.mp4"
+    out = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (360, 640))
+    for i in range(60):
+        out.write(np.full((640, 360, 3), i * 4, np.uint8))
+    out.release()
+    data = video.read_bytes()
+    # The analysis covers frames 30 to 59: its times start at 1 s.
+    c = clip_of([climb()[:30]])
+    c.times = c.times + 1.0
+    c.first_frame = 30
+    analyzer.clips[data[:8]] = c
+    p = client.post("/api/problems", json={"name": "pink"}).json()
+    r = client.post(f"/api/problems/{p['id']}/attempts", files={"file": ("v.mp4", data)}, data={"start": "1"})
+    worker.wait_idle()
+    img = client.get(f"/api/attempts/{r.json()['id']}/frame", params={"t": 1.0})
+    frame = cv2.imdecode(np.frombuffer(img.content, np.uint8), cv2.IMREAD_GRAYSCALE)
+    assert abs(float(frame.mean()) - 120) < 6  # frame 30, not frame 0
+
+
+def test_an_old_database_gains_the_trim_columns(tmp_path):
+    import sqlite3
+
+    db = sqlite3.connect(tmp_path / "replay.db")
+    db.executescript(
+        "CREATE TABLE problems (id INTEGER PRIMARY KEY, name TEXT NOT NULL, created TEXT NOT NULL);"
+        "CREATE TABLE attempts (id INTEGER PRIMARY KEY, problem_id INTEGER NOT NULL, created TEXT NOT NULL, filename TEXT NOT NULL,"
+        " ext TEXT NOT NULL, status TEXT NOT NULL, reason TEXT, sent INTEGER NOT NULL DEFAULT 0);"
+        "INSERT INTO problems VALUES (1, 'pink', '2026-12-14');"
+        "INSERT INTO attempts VALUES (1, 1, '2026-12-14', 'a.mov', '.mov', 'done', NULL, 0);"
+    )
+    db.commit()
+    db.close()
+    store = Store(tmp_path)
+    a = store.attempt(1)
+    assert a.status == DONE and a.trim_start is None
+    assert store.add_attempt(1, "b.mov", ".mov", 3.0, 9.0).trim_end == 9.0
+
+
+def test_an_old_climber_file_reads_with_its_start_at_zero():
+    d = summary(300.0).to_json()
+    del d["start"]
+    assert ClimberSummary.from_json(d).start == 0.0

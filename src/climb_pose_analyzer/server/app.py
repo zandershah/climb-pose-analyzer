@@ -17,7 +17,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
@@ -135,13 +135,18 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
         }
 
     @app.post("/api/problems/{problem_id}/attempts", status_code=201)
-    def add_attempt(problem_id: int, file: UploadFile = File(...)) -> dict:
+    def add_attempt(
+        problem_id: int, file: UploadFile = File(...), start: float | None = Form(None), end: float | None = Form(None)
+    ) -> dict:
+        """start and end, in seconds, trim the part to analyse; the whole clip is kept."""
         p = problem_or_404(problem_id)
         name = Path(file.filename or "clip").name
         ext = Path(name).suffix.lower()
         if ext not in VIDEO_SUFFIXES:
             raise HTTPException(415, f"not a video this app reads: {name}")
-        a = store.add_attempt(p.id, name, ext)
+        if start is not None and start < 0 or end is not None and end <= (start or 0.0):
+            raise HTTPException(422, "the trim must start at 0 s or later and end after it starts")
+        a = store.add_attempt(p.id, name, ext, start, end)
         path = store.clip_path(a)
         path.parent.mkdir(parents=True, exist_ok=True)
         size = 0
@@ -170,7 +175,13 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
         out = attempt_json(a, nums[a.id])
         if a.status in (NEEDS_TAP, DONE):
             clip = load_analysis(a)
-            out["tap"] = {"t": w.tap_time(clip), "duration": float(clip.times[-1]), "width": clip.size[0], "height": clip.size[1]}
+            out["tap"] = {
+                "t": w.tap_time(clip),
+                "start": float(clip.times[0]),
+                "duration": float(clip.times[-1]),
+                "width": clip.size[0],
+                "height": clip.size[1],
+            }
         if a.status != DONE:
             return out
         s = store.load_climber(a.id)
@@ -220,7 +231,7 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
         i = clip.frame_at(t)
         try:
             with _decoding:
-                img = frame_at(store.clip_path(a), i)
+                img = frame_at(store.clip_path(a), clip.first_frame + i)
         except (RuntimeError, ValueError) as e:
             raise HTTPException(404, str(e)) from e
         if people:
@@ -255,7 +266,7 @@ def player_json(c: Comparison, ref: ClimberSummary, att: ClimberSummary) -> dict
         anchors.append((c.split.a_start, c.split.b_start))
     if not anchors and ref.end is not None and att.end is not None:
         anchors = [(ref.end, att.end)]
-    tl = timeline(anchors, ref.duration, att.duration)
+    tl = timeline(anchors, ref.duration, att.duration, a_from=ref.start, b_from=att.start)
     sp = c.split
     if sp is not None:
         # Paused at the moment the first of the two feet leaves the hold.

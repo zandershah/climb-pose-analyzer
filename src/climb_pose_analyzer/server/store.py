@@ -38,9 +38,13 @@ CREATE TABLE IF NOT EXISTS attempts (
     ext TEXT NOT NULL,
     status TEXT NOT NULL,
     reason TEXT,
-    sent INTEGER NOT NULL DEFAULT 0
+    sent INTEGER NOT NULL DEFAULT 0,
+    trim_start REAL,
+    trim_end REAL
 );
 """
+# Columns added after the first version, for databases made before them.
+_ADDED_COLUMNS = {"attempts": [("trim_start", "REAL"), ("trim_end", "REAL")]}
 
 
 def _now() -> str:
@@ -64,6 +68,8 @@ class Attempt:
     status: str
     reason: str | None
     sent: bool
+    trim_start: float | None = None
+    trim_end: float | None = None
 
 
 @dataclass
@@ -76,6 +82,7 @@ class ClimberSummary:
     drops: list[float]
     rests: list[Rest]
     followed_fraction: float
+    start: float = 0.0  # where the analysed part of the clip starts: later than 0 when trimmed
 
     def to_json(self) -> dict:
         return {
@@ -84,6 +91,7 @@ class ClimberSummary:
             "end": self.end,
             "drops": self.drops,
             "followed_fraction": self.followed_fraction,
+            "start": self.start,
             "rests": [
                 {"limb": r.limb, "start": r.start, "end": r.end, "x": float(r.xy[0]), "y": float(r.xy[1]), "visibility": _num(r.visibility)}
                 for r in self.rests
@@ -96,7 +104,7 @@ class ClimberSummary:
             Rest(r["limb"], r["start"], r["end"], np.array([r["x"], r["y"]]), float("nan") if r["visibility"] is None else r["visibility"])
             for r in d["rests"]
         ]
-        return cls(d["torso"], d["duration"], d["end"], d["drops"], rests, d["followed_fraction"])
+        return cls(d["torso"], d["duration"], d["end"], d["drops"], rests, d["followed_fraction"], d.get("start", 0.0))
 
 
 def _num(v: float) -> float | None:
@@ -113,6 +121,12 @@ class Store:
         self._db = sqlite3.connect(root / "replay.db", check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
+        for table, columns in _ADDED_COLUMNS.items():
+            have = {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}
+            for name, kind in columns:
+                if name not in have:
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+        self._db.commit()
 
     # Files
 
@@ -166,12 +180,14 @@ class Store:
             ).fetchall()
         return [Problem(**r) for r in rows]
 
-    def add_attempt(self, problem_id: int, filename: str, ext: str) -> Attempt:
-        """Recorded as failed until the upload finishes: see mark_uploaded."""
+    def add_attempt(
+        self, problem_id: int, filename: str, ext: str, trim_start: float | None = None, trim_end: float | None = None
+    ) -> Attempt:
+        """Recorded as failed until the upload finishes and the worker takes it."""
         with self._lock, self._db:
             cur = self._db.execute(
-                "INSERT INTO attempts (problem_id, created, filename, ext, status, reason) VALUES (?, ?, ?, ?, ?, ?)",
-                (problem_id, _now(), filename, ext, FAILED, "the upload did not finish"),
+                "INSERT INTO attempts (problem_id, created, filename, ext, status, reason, trim_start, trim_end) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (problem_id, _now(), filename, ext, FAILED, "the upload did not finish", trim_start, trim_end),
             )
         return self.attempt(cur.lastrowid)
 
