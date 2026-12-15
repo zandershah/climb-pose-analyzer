@@ -193,7 +193,11 @@ function offerTrim(id, file, send) {
     h("div", { class: "row" },
       h("button", { class: "plain", onclick: () => { close(); send(null); } }, "Whole clip"),
       h("button", { class: "plain", onclick: () => close() }, "Cancel")));
+  // Once closed, the video's late events (its length, or an error from the revoked link) must
+  // not upload anything.
+  let closed = false;
   const close = () => {
+    closed = true;
     URL.revokeObjectURL(url);
     panel.remove();
     if (trimPanel === panel) trimPanel = trimFor = null;
@@ -202,8 +206,9 @@ function offerTrim(id, file, send) {
   closeTrim = close;
   trimPanel = panel; trimFor = id;
   if (uploadBar.isConnected) uploadBar.before(panel); else main.append(panel);
-  v.addEventListener("error", () => { close(); send(null); }, { once: true });
+  v.addEventListener("error", () => { if (closed) return; close(); send(null); }, { once: true });
   v.addEventListener("loadedmetadata", () => {
+    if (closed) return;
     if (!(v.duration > TRIM_OVER_S)) { close(); return send(null); }
     let start = 0, end = v.duration;
     const label = h("span", { class: "muted" });
