@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import logging
 import shutil
+import threading
 from contextlib import asynccontextmanager
 from importlib import resources
 from pathlib import Path
@@ -22,13 +23,17 @@ from pydantic import BaseModel, Field
 
 from ..replay.analyze import ClipAnalysis
 from ..replay.compare import Comparison
+from ..replay.sync import STEP, timeline
 from ..replay.video import frame_at
 from . import worker as w
-from .store import DONE, NEEDS_TAP, Attempt, Store
+from .store import DONE, NEEDS_TAP, Attempt, ClimberSummary, Store
 
 VIDEO_SUFFIXES = {".mov", ".mp4", ".m4v", ".3gp", ".webm"}
 MAX_UPLOAD_BYTES = 2 * 1024**3
 _CHUNK = 1024 * 1024
+# Opening a clip and decoding a frame takes about a second and a few hundred MB, so a strip of
+# thumbnails requested all at once must not decode them all at once.
+_decoding = threading.BoundedSemaphore(2)
 
 
 class NewProblem(BaseModel):
@@ -183,7 +188,10 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
             out["comparison"] = None
             return out
         rs = store.load_climber(ref.id)
-        out["comparison"] = comparison_json(w.comparison(store, ref.id, a.id), ref, nums[ref.id], rs.end)
+        c = w.comparison(store, ref.id, a.id)
+        out["comparison"] = comparison_json(c, ref, nums[ref.id], rs.end)
+        if out["comparison"] is not None:
+            out["comparison"]["player"] = player_json(c, rs, s)
         return out
 
     @app.post("/api/attempts/{attempt_id}/tap")
@@ -205,19 +213,24 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
         return attempt_json(store.attempt(a.id), numbers(a.problem_id)[a.id])
 
     @app.get("/api/attempts/{attempt_id}/frame")
-    def frame(attempt_id: int, t: float, people: bool = False) -> Response:
+    def frame(attempt_id: int, t: float, people: bool = False, width: int | None = None) -> Response:
         """The clip's frame at t seconds as a JPEG, with numbered boxes around each person if asked."""
         a = attempt_or_404(attempt_id)
         clip = load_analysis(a)
         i = clip.frame_at(t)
         try:
-            img = frame_at(store.clip_path(a), i)
+            with _decoding:
+                img = frame_at(store.clip_path(a), i)
         except (RuntimeError, ValueError) as e:
             raise HTTPException(404, str(e)) from e
         if people:
             draw_people(img, clip.people[i])
+        if width is not None and 16 <= width < img.shape[1]:
+            img = cv2.resize(img, (width, round(img.shape[0] * width / img.shape[1])), interpolation=cv2.INTER_AREA)
         ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
-        return Response(jpg.tobytes(), media_type="image/jpeg", headers={"X-Frame-Time": f"{clip.times[i]:.3f}"})
+        # A finished clip's frames never change, so the phone can keep them.
+        headers = {"X-Frame-Time": f"{clip.times[i]:.3f}", "Cache-Control": "private, max-age=86400"}
+        return Response(jpg.tobytes(), media_type="image/jpeg", headers=headers)
 
     @app.get("/api/attempts/{attempt_id}/clip")
     def clip_file(attempt_id: int) -> FileResponse:
@@ -228,6 +241,36 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
         return FileResponse(path, filename=a.filename)
 
     return app
+
+
+def player_json(c: Comparison, ref: ClimberSummary, att: ClimberSummary) -> dict:
+    """The timeline that keeps the two clips in step, and where the player opens.
+
+    The clips are pinned together where both hands arrive on a shared hold and where the split
+    foot goes onto its hold. With nothing shared, they are pinned at their ends, so the falls
+    line up; with neither, at their starts.
+    """
+    anchors = [(ra.start, rb.start) for ra, rb in c.shared_hands]
+    if c.split is not None:
+        anchors.append((c.split.a_start, c.split.b_start))
+    if not anchors and ref.end is not None and att.end is not None:
+        anchors = [(ref.end, att.end)]
+    tl = timeline(anchors, ref.duration, att.duration)
+    sp = c.split
+    if sp is not None:
+        # Paused at the moment the first of the two feet leaves the hold.
+        opens = tl.first(tl.b, sp.b_end) if sp.leaves_first == "b" else tl.first(tl.a, sp.a_end)
+    elif att.end is not None:
+        opens = max(0.0, tl.first(tl.b, att.end) - 2.0)
+    else:
+        opens = 0.0
+    return {
+        "step": STEP,
+        "length": tl.length,
+        "opens": opens,
+        "reference": [round(float(v), 3) for v in tl.a],
+        "attempt": [round(float(v), 3) for v in tl.b],
+    }
 
 
 def comparison_json(c: Comparison | None, ref: Attempt, ref_number: int, ref_end: float | None) -> dict | None:
