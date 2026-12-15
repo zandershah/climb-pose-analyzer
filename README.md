@@ -94,6 +94,9 @@ uv run climb-replay-server --no-login        # on your own machine, at http://12
 
 - **One clip is analysed at a time,** in the background, with the heavy model (see above). An
   analysis interrupted by a restart runs again when the server starts.
+- **Long clips can be trimmed.** For a clip over 25 s the page asks where the climb starts
+  and ends, and only that part is analysed; the whole clip is kept. On a 63 s clip, analysing
+  the 40 s around the climb took 131 s instead of 250 s and found the same drop.
 - **"Which one is you?"** When someone else is in the picture, the page asks the climber to tap
   themselves on one frame. Alone in the picture, the climber is followed without asking.
 - **The wall picture** of a problem is the first frame of its first clip.

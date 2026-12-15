@@ -34,7 +34,7 @@ CROWDED_FRACTION = 0.05
 class Analyzer(Protocol):
     def wall_picture(self, clip: Path) -> WallPicture: ...
 
-    def analyze(self, clip: Path, picture: WallPicture) -> ClipAnalysis: ...
+    def analyze(self, clip: Path, picture: WallPicture, start: float = 0.0, end: float | None = None) -> ClipAnalysis: ...
 
 
 class PoseAnalyzer:
@@ -48,8 +48,8 @@ class PoseAnalyzer:
         # zoomed out. People in it are masked out of its features.
         return wall_picture_from(clip, 0.0, self.model)
 
-    def analyze(self, clip: Path, picture: WallPicture) -> ClipAnalysis:
-        return analyze_clip(clip, picture, self.model)
+    def analyze(self, clip: Path, picture: WallPicture, start: float = 0.0, end: float | None = None) -> ClipAnalysis:
+        return analyze_clip(clip, picture, self.model, start, end)
 
 
 def _hips(people: np.ndarray) -> np.ndarray:
@@ -100,7 +100,9 @@ def summarize(clip: ClipAnalysis, t: float, xy: tuple[float, float]) -> ClimberS
     """Follows the climber from (t, xy) and keeps what the comparison needs. Raises ValueError
     when nobody is near the point."""
     c = follow(clip, t, xy)
-    return ClimberSummary(c.torso, float(clip.times[-1]), attempt_end(c), drops(c), attempt_rests(c), c.followed_fraction)
+    return ClimberSummary(
+        c.torso, float(clip.times[-1]), attempt_end(c), drops(c), attempt_rests(c), c.followed_fraction, float(clip.times[0])
+    )
 
 
 def process(store: Store, analyzer: Analyzer, attempt_id: int) -> None:
@@ -126,7 +128,7 @@ def process(store: Store, analyzer: Analyzer, attempt_id: int) -> None:
             wall.parent.mkdir(parents=True, exist_ok=True)
             picture.save(wall)
             made_wall = True
-        clip = analyzer.analyze(store.clip_path(a), picture)
+        clip = analyzer.analyze(store.clip_path(a), picture, a.trim_start or 0.0, a.trim_end)
     except Exception as e:  # a clip that cannot be read must not stop the worker
         log.exception("attempt %s failed", a.id)
         drop_new_wall()

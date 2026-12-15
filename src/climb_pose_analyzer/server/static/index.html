@@ -61,6 +61,9 @@ let uploading = false;
 const uploadBar = h("progress", { max: 1, value: 0, hidden: true });
 const uploadErr = h("p", { class: "error" });
 let uploadFor = null;
+// A clip waiting to be trimmed before upload: kept across redraws like the upload bar.
+let trimPanel = null, trimFor = null;
+const TRIM_OVER_S = 25;
 
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -100,7 +103,7 @@ function poll(fn, ms = 3000) { clearTimeout(timer); timer = setTimeout(fn, ms); 
 function watch(url, statuses, redraw) {
   poll(async () => {
     try {
-      if (!uploading && statuses(await api(url)) !== statuses.current) return redraw();
+      if (!uploading && !trimPanel && statuses(await api(url)) !== statuses.current) return redraw();
     } catch {}
     watch(url, statuses, redraw);
   });
@@ -124,8 +127,9 @@ async function home() {
       : h("p", { class: "muted" }, "No problems yet. Add the one you are trying."));
 }
 
-function upload(problemId, file, bar, err, done) {
+function upload(problemId, file, bar, err, done, trim) {
   const form = new FormData();
+  if (trim) { form.append("start", trim[0].toFixed(2)); form.append("end", trim[1].toFixed(2)); }
   form.append("file", file);
   const x = new XMLHttpRequest();
   x.open("POST", `/api/problems/${problemId}/attempts`);
@@ -150,7 +154,12 @@ async function problem(id) {
   bar.hidden = !(uploading && uploadFor === id);
   const picker = capture => {
     const input = h("input", { type: "file", accept: "video/*", capture: capture ? "environment" : false,
-      onchange: () => { if (input.files[0]) upload(id, input.files[0], bar, err, () => { if (location.hash === `#/p/${id}`) problem(id); }); } });
+      onchange: () => {
+        // Cleared at once, so picking the same clip again (after Cancel) fires another change.
+        const f = input.files[0];
+        input.value = "";
+        if (f) offerTrim(id, f, trim => upload(id, f, bar, err, () => { if (location.hash === `#/p/${id}`) problem(id); }, trim));
+      } });
     return input;
   };
   const film = picker(true), photos = picker(false);
@@ -158,7 +167,7 @@ async function problem(id) {
     h("div", { class: "row" },
       h("button", { onclick: () => film.click() }, "Film attempt"),
       h("button", { class: "plain", onclick: () => photos.click() }, "Add clip")),
-    film, photos, bar, err,
+    film, photos, trimFor === id ? trimPanel : null, bar, err,
     p.attempts.length ? h("ul", { class: "list" }, p.attempts.slice().reverse().map(a =>
       h("li", {}, h("a", { href: `#/a/${a.id}` },
         h("span", {}, `Attempt ${a.number} `, a.id === p.best ? h("span", { class: "badge best" }, "best") : null, " ",
@@ -168,6 +177,56 @@ async function problem(id) {
   const statuses = d => d.attempts.map(a => a.status).join();
   statuses.current = statuses(p);
   watch(`/api/problems/${id}`, statuses, () => problem(id));
+}
+
+let closeTrim = () => {};
+
+function offerTrim(id, file, send) {
+  // A long clip is mostly walking up and standing around: analysing only the climb is faster.
+  // Short clips go straight up without a question.
+  closeTrim();
+  const url = URL.createObjectURL(file);
+  const v = h("video", { src: url, playsinline: true, muted: true, controls: true, preload: "metadata" });
+  const box = h("div", { hidden: true }, v);  // hidden until the length is known
+  // Whole clip and Cancel are there from the start, in case the browser never reports the length.
+  const panel = h("div", {}, h("p", { class: "muted" }, "Opening the clip…"), box,
+    h("div", { class: "row" },
+      h("button", { class: "plain", onclick: () => { close(); send(null); } }, "Whole clip"),
+      h("button", { class: "plain", onclick: () => close() }, "Cancel")));
+  // Once closed, the video's late events (its length, or an error from the revoked link) must
+  // not upload anything.
+  let closed = false;
+  const close = () => {
+    closed = true;
+    URL.revokeObjectURL(url);
+    panel.remove();
+    if (trimPanel === panel) trimPanel = trimFor = null;
+    if (closeTrim === close) closeTrim = () => {};
+  };
+  closeTrim = close;
+  trimPanel = panel; trimFor = id;
+  if (uploadBar.isConnected) uploadBar.before(panel); else main.append(panel);
+  v.addEventListener("error", () => { if (closed) return; close(); send(null); }, { once: true });
+  v.addEventListener("loadedmetadata", () => {
+    if (closed) return;
+    if (!(v.duration > TRIM_OVER_S)) { close(); return send(null); }
+    let start = 0, end = v.duration;
+    const label = h("span", { class: "muted" });
+    const go = h("button", { onclick: () => { close(); send(start > 0 || end < v.duration ? [start, end] : null); } }, "Upload");
+    const show = () => { label.textContent = `Analyse ${secs(start)} to ${secs(end)}`; go.disabled = end <= start + 1; };
+    box.hidden = false;
+    panel.replaceChildren(
+      h("p", {}, `This clip is ${Math.round(v.duration)} s long. Set where the climb starts and ends, so only that part is analysed. The whole clip is kept.`),
+      box,
+      h("div", { class: "controls" },
+        h("button", { class: "plain", onclick: () => { start = Math.min(v.currentTime, end - 1); show(); } }, "Start here"),
+        h("button", { class: "plain", onclick: () => { end = Math.max(v.currentTime, start + 1); show(); } }, "End here"),
+        label),
+      h("div", { class: "row" }, go,
+        h("button", { class: "plain", onclick: () => { close(); send(null); } }, "Whole clip"),
+        h("button", { class: "plain", onclick: close }, "Cancel")));
+    show();
+  }, { once: true });
 }
 
 function lastSeconds(id) {
@@ -182,7 +241,7 @@ function tapScreen(a, back) {
   const err = h("p", { class: "error" });
   const label = h("span", { class: "muted" });
   const show = () => { img.src = `/api/attempts/${a.id}/frame?t=${t.toFixed(2)}&people=true`; label.textContent = secs(t); };
-  const step = d => { t = Math.min(Math.max(0, t + d), a.tap.duration); show(); };
+  const step = d => { t = Math.min(Math.max(a.tap.start, t + d), a.tap.duration); show(); };
   img.addEventListener("click", async e => {
     const r = img.getBoundingClientRect();
     const x = (e.clientX - r.left) * img.naturalWidth / r.width, y = (e.clientY - r.top) * img.naturalHeight / r.height;
@@ -333,6 +392,7 @@ async function attempt(id, compareWith) {
 
 async function route() {
   clearTimeout(timer);
+  closeTrim();
   const [, kind, id] = location.hash.split("/");
   try {
     if (kind === "p") await problem(+id);

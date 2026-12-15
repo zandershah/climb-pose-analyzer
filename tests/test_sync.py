@@ -31,3 +31,9 @@ def test_no_pins_starts_both_together():
 
 def test_pins_out_of_order_are_dropped():
     assert in_order([(1.0, 1.0), (2.0, 0.5), (3.0, 2.0)]) == [(1.0, 1.0), (3.0, 2.0)]
+
+
+def test_a_trimmed_clip_shows_from_its_trim():
+    tl = timeline([(12.0, 3.0)], 20.0, 8.0, a_from=10.0)
+    assert tl.a.min() == pytest.approx(10.0)
+    assert tl.first(tl.a, 12.0) == pytest.approx(tl.first(tl.b, 3.0), abs=0.06)

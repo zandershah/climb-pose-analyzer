@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 from . import wall
-from .video import frames
+from .video import frames, frames_between
 
 MAX_PEOPLE = 3
 WALL_STEP = 3
@@ -21,14 +21,18 @@ class ClipAnalysis:
     size: tuple[int, int]  # width, height of the analysed frames
     people: np.ndarray  # (n_frames, MAX_PEOPLE, 33, 3): x, y in pixels, visibility; NaN where nobody
     to_wall: np.ndarray  # (n_frames, 3, 3), NaN where the frame could not be placed
+    first_frame: int = 0  # the clip's own index of the first analysed frame, when it was trimmed
 
     def save(self, path: Path) -> None:
-        np.savez_compressed(path, times=self.times, size=np.array(self.size), people=self.people, to_wall=self.to_wall)
+        np.savez_compressed(
+            path, times=self.times, size=np.array(self.size), people=self.people, to_wall=self.to_wall, first_frame=self.first_frame
+        )
 
     @classmethod
     def load(cls, path: Path) -> ClipAnalysis:
         d = np.load(path)
-        return cls(d["times"], tuple(int(v) for v in d["size"]), d["people"], d["to_wall"])
+        first = int(d["first_frame"]) if "first_frame" in d.files else 0
+        return cls(d["times"], tuple(int(v) for v in d["size"]), d["people"], d["to_wall"], first)
 
     @property
     def fps(self) -> float:
@@ -88,15 +92,19 @@ def wall_picture_from(path: Path, time_s: float, model: Path) -> WallPicture:
     return WallPicture(f, wall.features(f, people))
 
 
-def analyze_clip(path: Path, picture: WallPicture, model: Path) -> ClipAnalysis:
+def analyze_clip(path: Path, picture: WallPicture, model: Path, start: float = 0.0, end: float | None = None) -> ClipAnalysis:
+    """Analyses the clip from start to end seconds; times stay those of the whole clip."""
     import mediapipe as mp
 
     times, people_per_frame = [], []
     direct, inliers, to_previous = [], [], []
     previous = None
     size = None
+    first = None
     with _landmarker(model) as lm:
-        for i, (t, f) in enumerate(frames(path)):
+        for i, (index, t, f) in enumerate(frames_between(path, start, end)):
+            if first is None:
+                first = index
             h, w = f.shape[:2]
             size = (w, h)
             ms = int(round(t * 1000))
@@ -117,7 +125,7 @@ def analyze_clip(path: Path, picture: WallPicture, model: Path) -> ClipAnalysis:
                 to_previous.append(wall.homography(feats, previous)[0] if previous is not None else None)
                 previous = feats
     if size is None:
-        raise RuntimeError(f"video has no frames: {path}")
+        raise RuntimeError(f"video has no frames between {start} and {end} s: {path}")
     n_frames = len(people_per_frame)
     to_wall = wall.per_frame(wall.chain(direct, inliers, to_previous, size), WALL_STEP, n_frames, size)
-    return ClipAnalysis(np.array(times), size, np.array(people_per_frame), to_wall)
+    return ClipAnalysis(np.array(times), size, np.array(people_per_frame), to_wall, first)

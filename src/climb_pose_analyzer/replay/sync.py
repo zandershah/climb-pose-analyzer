@@ -39,12 +39,15 @@ def in_order(anchors: list[tuple[float, float]]) -> list[tuple[float, float]]:
     return out
 
 
-def timeline(anchors: list[tuple[float, float]], a_length: float, b_length: float, step: float = STEP) -> Timeline:
-    """anchors: (time in a, time in b) pairs that should show at the same moment."""
-    pins = [(min(max(a, 0.0), a_length), min(max(b, 0.0), b_length)) for a, b in in_order(anchors)] or [(0.0, 0.0)]
+def timeline(
+    anchors: list[tuple[float, float]], a_length: float, b_length: float, step: float = STEP, a_from: float = 0.0, b_from: float = 0.0
+) -> Timeline:
+    """anchors: (time in a, time in b) pairs that should show at the same moment. a_from and
+    b_from are where each clip's part to show starts: a trimmed clip shows from its trim."""
+    pins = [(min(max(a, a_from), a_length), min(max(b, b_from), b_length)) for a, b in in_order(anchors)] or [(a_from, b_from)]
     # Segment edges on the timeline: the lead-in, each gap between pins, and the run-out.
     (a0, b0), (an, bn) = pins[0], pins[-1]
-    edges = [max(a0, b0)]
+    edges = [max(a0 - a_from, b0 - b_from)]
     for (pa, pb), (qa, qb) in zip(pins, pins[1:]):
         edges.append(edges[-1] + max(qa - pa, qb - pb))
     total = edges[-1] + max(a_length - an, b_length - bn)
@@ -53,8 +56,8 @@ def timeline(anchors: list[tuple[float, float]], a_length: float, b_length: floa
     a, b = np.empty_like(t), np.empty_like(t)
     lead = t <= edges[0]
     # Lead-in: both reach the first pin together, so the later-starting clip holds its first frame.
-    a[lead] = np.maximum(0.0, a0 - (edges[0] - t[lead]))
-    b[lead] = np.maximum(0.0, b0 - (edges[0] - t[lead]))
+    a[lead] = np.maximum(a_from, a0 - (edges[0] - t[lead]))
+    b[lead] = np.maximum(b_from, b0 - (edges[0] - t[lead]))
     for i, ((pa, pb), (qa, qb)) in enumerate(zip(pins, pins[1:])):
         seg = (t > edges[i]) & (t <= edges[i + 1])
         a[seg] = np.minimum(qa, pa + t[seg] - edges[i])
