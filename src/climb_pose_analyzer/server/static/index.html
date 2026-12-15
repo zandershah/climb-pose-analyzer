@@ -154,7 +154,12 @@ async function problem(id) {
   bar.hidden = !(uploading && uploadFor === id);
   const picker = capture => {
     const input = h("input", { type: "file", accept: "video/*", capture: capture ? "environment" : false,
-      onchange: () => { if (input.files[0]) offerTrim(id, input.files[0], (trim) => upload(id, input.files[0], bar, err, () => { if (location.hash === `#/p/${id}`) problem(id); }, trim)); } });
+      onchange: () => {
+        // Cleared at once, so picking the same clip again (after Cancel) fires another change.
+        const f = input.files[0];
+        input.value = "";
+        if (f) offerTrim(id, f, trim => upload(id, f, bar, err, () => { if (location.hash === `#/p/${id}`) problem(id); }, trim));
+      } });
     return input;
   };
   const film = picker(true), photos = picker(false);
@@ -183,7 +188,11 @@ function offerTrim(id, file, send) {
   const url = URL.createObjectURL(file);
   const v = h("video", { src: url, playsinline: true, muted: true, controls: true, preload: "metadata" });
   const box = h("div", { hidden: true }, v);  // hidden until the length is known
-  const panel = h("div", {}, h("p", { class: "muted" }, "Opening the clip…"), box);
+  // Whole clip and Cancel are there from the start, in case the browser never reports the length.
+  const panel = h("div", {}, h("p", { class: "muted" }, "Opening the clip…"), box,
+    h("div", { class: "row" },
+      h("button", { class: "plain", onclick: () => { close(); send(null); } }, "Whole clip"),
+      h("button", { class: "plain", onclick: () => close() }, "Cancel")));
   const close = () => {
     URL.revokeObjectURL(url);
     panel.remove();
