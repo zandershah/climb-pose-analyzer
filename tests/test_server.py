@@ -1,0 +1,267 @@
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from climb_pose_analyzer.landmarks import LEFT_SHOULDER, RIGHT_SHOULDER
+from climb_pose_analyzer.replay.analyze import ClipAnalysis, WallPicture
+from climb_pose_analyzer.replay.climber import Rest
+from climb_pose_analyzer.replay.wall import Features
+from climb_pose_analyzer.server import worker as w
+from climb_pose_analyzer.server.app import create_app
+from climb_pose_analyzer.server.store import DONE, FAILED, NEEDS_TAP, QUEUED, ClimberSummary, Store
+
+FPS = 30.0
+TORSO = 50.0
+USER = {"Remote-User": "climber"}
+
+
+def body(x: float, y: float) -> np.ndarray:
+    k = np.zeros((33, 3))
+    k[:, 0], k[:, 1], k[:, 2] = x, y, 0.9
+    k[[LEFT_SHOULDER, RIGHT_SHOULDER], 1] = y - TORSO
+    return k
+
+
+def climb(n: int = 180, x: float = 300.0) -> np.ndarray:
+    """Hips standing, climbing for 3 s, then dropping back to the mat."""
+    y = np.full(n, 1000.0)
+    up = np.arange(30, 120)
+    y[up] = 1000 - (up - 30) * 6
+    y[120:150] = np.linspace(y[119], 1000, 31)[1:]  # about 11 torsos a second, like a real fall
+    return np.stack([np.full(n, x), y], 1)
+
+
+def clip_of(tracks: list[np.ndarray], placed: float = 1.0) -> ClipAnalysis:
+    n = len(tracks[0])
+    people = np.full((n, 3, 33, 3), np.nan)
+    for j, t in enumerate(tracks):
+        for i in range(n):
+            if np.isfinite(t[i, 0]):
+                people[i, j] = body(*t[i])
+    to_wall = np.tile(np.eye(3), (n, 1, 1))
+    to_wall[int(n * placed) :] = np.nan
+    return ClipAnalysis(np.arange(n) / FPS, (720, 1280), people, to_wall)
+
+
+class FakeAnalyzer:
+    """Returns the analysis registered for an uploaded file's first bytes."""
+
+    def __init__(self):
+        self.clips: dict[bytes, ClipAnalysis] = {}
+        self.walls = 0
+
+    def wall_picture(self, clip: Path) -> WallPicture:
+        self.walls += 1
+        return WallPicture(np.zeros((8, 8, 3), np.uint8), Features(np.zeros((0, 2), np.float32), np.zeros((0, 128), np.float32)))
+
+    def analyze(self, clip: Path, picture: WallPicture) -> ClipAnalysis:
+        key = clip.read_bytes()[:8]
+        if key not in self.clips:
+            raise RuntimeError("unreadable")
+        return self.clips[key]
+
+
+@pytest.fixture
+def setup(tmp_path):
+    store = Store(tmp_path / "data")
+    analyzer = FakeAnalyzer()
+    app = create_app(store, analyzer)
+    with TestClient(app, headers=USER) as client:
+        yield client, store, analyzer, app.state.worker
+
+
+def upload(client, worker, problem_id: int, key: bytes, name: str = "IMG_1.mov") -> dict:
+    r = client.post(f"/api/problems/{problem_id}/attempts", files={"file": (name, key + b"rest of the video")})
+    assert r.status_code == 201, r.text
+    worker.wait_idle()
+    return client.get(f"/api/attempts/{r.json()['id']}").json()
+
+
+def summary(hand_y: float, sent_like: bool = False) -> ClimberSummary:
+    rests = [Rest("LH", 1.0, 2.0, np.array([100.0, hand_y]), 0.9)]
+    return ClimberSummary(TORSO, 5.0, 4.0, [4.0], rests, 1.0)
+
+
+class TestPeople:
+    def test_a_duplicate_of_the_climber_counts_once(self):
+        c = clip_of([climb(), climb() + [10, 5]])
+        assert (w.distinct_people(c) == 1).all()
+
+    def test_someone_walking_past_counts(self):
+        other = np.full((180, 2), np.nan)
+        other[50:150] = [600, 1000]
+        c = clip_of([climb(), other])
+        assert w.distinct_people(c)[60] == 2
+
+    def test_alone_is_followed_without_asking(self):
+        t, (x, y) = w.auto_seed(clip_of([climb()]))
+        assert x == pytest.approx(300)
+
+    def test_with_someone_else_it_asks(self):
+        other = np.full((180, 2), np.nan)
+        other[50:150] = [600, 1000]
+        c = clip_of([climb(), other])
+        assert w.auto_seed(c) is None
+        assert 50 / FPS <= w.tap_time(c) < 150 / FPS
+
+
+class TestBest:
+    def test_highest_hand_hold_wins_and_a_send_beats_it(self, tmp_path):
+        store = Store(tmp_path)
+        p = store.add_problem("pink")
+        ids = []
+        for y in (500.0, 300.0, 400.0):
+            a = store.add_attempt(p.id, "c.mov", ".mov")
+            store.attempt_dir(a.id).mkdir(parents=True)
+            store.save_climber(a.id, summary(y))
+            store.set_status(a.id, DONE)
+            ids.append(a.id)
+        assert w.best_attempt(store, p.id).id == ids[1]
+        assert w.best_attempt(store, p.id, other_than=ids[1]).id == ids[2]
+        store.set_sent(ids[0], True)
+        assert w.best_attempt(store, p.id).id == ids[0]
+
+    def test_unfinished_attempts_are_left_out(self, tmp_path):
+        store = Store(tmp_path)
+        p = store.add_problem("pink")
+        store.add_attempt(p.id, "c.mov", ".mov")
+        assert w.best_attempt(store, p.id) is None
+
+
+class TestApi:
+    def test_login_header_is_required(self, setup):
+        client, *_ = setup
+        assert client.get("/api/problems", headers={"Remote-User": ""}).status_code == 401
+        assert client.get("/api/problems").status_code == 200
+
+    def test_without_login_check(self, tmp_path):
+        app = create_app(Store(tmp_path), FakeAnalyzer(), user_header=None, start_worker=False)
+        with TestClient(app) as client:
+            assert client.get("/").status_code == 200
+
+    def test_alone_in_the_picture_goes_straight_to_done(self, setup):
+        client, store, analyzer, worker = setup
+        analyzer.clips[b"clip-one"] = clip_of([climb()])
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        a = upload(client, worker, p["id"], b"clip-one")
+        assert a["status"] == DONE
+        assert a["comparison"] is None
+        assert a["end"] == pytest.approx(3.9, abs=0.3)
+        assert store.wall_path(p["id"]).with_suffix(".npz").exists()
+
+    def test_the_wall_picture_comes_from_the_first_clip_only(self, setup):
+        client, store, analyzer, worker = setup
+        analyzer.clips[b"clip-one"] = clip_of([climb()])
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        upload(client, worker, p["id"], b"clip-one")
+        b = upload(client, worker, p["id"], b"clip-one")
+        assert analyzer.walls == 1
+        assert b["comparison"]["reference"]["number"] == 1
+        problem = client.get(f"/api/problems/{p['id']}").json()
+        assert [x["number"] for x in problem["attempts"]] == [1, 2]
+
+    def test_someone_else_in_the_picture_asks_which_one(self, setup):
+        client, _, analyzer, worker = setup
+        other = np.full((180, 2), np.nan)
+        other[:] = [600, 1000]
+        analyzer.clips[b"crowded!"] = clip_of([climb(), other])
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        a = upload(client, worker, p["id"], b"crowded!")
+        assert a["status"] == NEEDS_TAP
+        assert a["tap"]["width"] == 720
+        miss = client.post(f"/api/attempts/{a['id']}/tap", json={"t": 2.0, "x": 50, "y": 50})
+        assert miss.status_code == 422
+        assert client.get(f"/api/attempts/{a['id']}").json()["status"] == NEEDS_TAP
+        hit = client.post(f"/api/attempts/{a['id']}/tap", json={"t": 2.0, "x": 300, "y": 640})
+        assert hit.status_code == 200, hit.text
+        assert hit.json()["status"] == DONE
+
+    def test_a_clip_off_the_wall_fails_with_a_reason(self, setup):
+        client, _, analyzer, worker = setup
+        analyzer.clips[b"elsewher"] = clip_of([climb()], placed=0.2)
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        a = upload(client, worker, p["id"], b"elsewher")
+        assert a["status"] == FAILED
+        assert "20%" in a["reason"]
+
+    def test_a_failed_first_clip_does_not_keep_its_wall_picture(self, setup):
+        client, store, analyzer, worker = setup
+        analyzer.clips[b"elsewher"] = clip_of([climb()], placed=0.2)
+        analyzer.clips[b"clip-one"] = clip_of([climb()])
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        upload(client, worker, p["id"], b"elsewher")
+        assert not store.wall_path(p["id"]).with_suffix(".npz").exists()
+        assert upload(client, worker, p["id"], b"clip-one")["status"] == DONE
+        assert analyzer.walls == 2
+        upload(client, worker, p["id"], b"elsewher")
+        assert store.wall_path(p["id"]).with_suffix(".npz").exists()
+
+    def test_an_unreadable_clip_fails_and_the_next_one_still_runs(self, setup):
+        client, _, analyzer, worker = setup
+        analyzer.clips[b"clip-one"] = clip_of([climb()])
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        bad = upload(client, worker, p["id"], b"garbage!")
+        assert bad["status"] == FAILED and "unreadable" in bad["reason"]
+        assert upload(client, worker, p["id"], b"clip-one")["status"] == DONE
+
+    def test_only_videos_are_accepted(self, setup):
+        client, *_ = setup
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        r = client.post(f"/api/problems/{p['id']}/attempts", files={"file": ("notes.txt", b"hello")})
+        assert r.status_code == 415
+
+    def test_compare_with_another_attempt_and_mark_a_send(self, setup):
+        client, _, analyzer, worker = setup
+        analyzer.clips[b"clip-one"] = clip_of([climb()])
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        ids = [upload(client, worker, p["id"], b"clip-one")["id"] for _ in range(3)]
+        r = client.get(f"/api/attempts/{ids[2]}", params={"compare_with": ids[0]}).json()
+        assert r["comparison"]["reference"]["id"] == ids[0]
+        assert {c["id"] for c in r["choices"]} == {ids[0], ids[1]}
+        assert client.get(f"/api/attempts/{ids[2]}", params={"compare_with": ids[2]}).status_code == 422
+        client.post(f"/api/attempts/{ids[0]}/sent", json={"sent": True})
+        assert client.get(f"/api/problems/{p['id']}").json()["best"] == ids[0]
+
+    def test_frame_of_the_clip(self, setup, tmp_path):
+        client, store, analyzer, worker = setup
+        video = tmp_path / "v.mp4"
+        out = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (360, 640))
+        for i in range(30):
+            out.write(np.full((640, 360, 3), i * 8, np.uint8))
+        out.release()
+        data = video.read_bytes()
+        analyzer.clips[data[:8]] = clip_of([climb()[:30]])
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        r = client.post(f"/api/problems/{p['id']}/attempts", files={"file": ("v.mp4", data)})
+        worker.wait_idle()
+        img = client.get(f"/api/attempts/{r.json()['id']}/frame", params={"t": 0.5, "people": True})
+        assert img.status_code == 200 and img.headers["content-type"] == "image/jpeg"
+        assert img.headers["x-frame-time"] == "0.500"
+        assert client.get(f"/api/attempts/{r.json()['id']}/clip").content == data
+
+
+def test_a_restart_queues_interrupted_attempts_again(tmp_path):
+    store = Store(tmp_path)
+    p = store.add_problem("pink")
+    a = store.add_attempt(p.id, "c.mov", ".mov")
+    store.attempt_dir(a.id).mkdir(parents=True)
+    store.clip_path(a).write_bytes(b"clip-one and more")
+    store.set_status(a.id, "analyzing")
+    analyzer = FakeAnalyzer()
+    analyzer.clips[b"clip-one"] = clip_of([climb()])
+    worker = w.Worker(store, analyzer)
+    worker.start()
+    worker.wait_idle()
+    worker.stop()
+    assert store.attempt(a.id).status == DONE
+
+
+def test_queued_is_set_before_processing(tmp_path):
+    store = Store(tmp_path)
+    p = store.add_problem("pink")
+    a = store.add_attempt(p.id, "c.mov", ".mov")
+    w.Worker(store, FakeAnalyzer()).submit(a.id)
+    assert store.attempt(a.id).status == QUEUED

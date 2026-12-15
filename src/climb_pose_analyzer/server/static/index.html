@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ghost replay</title>
+<style>
+  :root { color-scheme: light dark; --accent: #2a7de1; --muted: #888; --line: #8884; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.4 system-ui, -apple-system, sans-serif; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  header { display: flex; align-items: center; gap: .5rem; padding: .75rem 1rem; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: Canvas; z-index: 1; }
+  header a { color: var(--accent); text-decoration: none; font-size: 1.4rem; }
+  header h1 { font-size: 1.1rem; margin: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  main { padding: 1rem; max-width: 40rem; margin: 0 auto; }
+  ul.list { list-style: none; margin: 0 0 1rem; padding: 0; }
+  ul.list li { border-bottom: 1px solid var(--line); }
+  ul.list a { display: flex; justify-content: space-between; gap: 1rem; padding: .8rem 0; color: inherit; text-decoration: none; }
+  .muted { color: var(--muted); font-size: .9rem; }
+  .row { display: flex; gap: .5rem; margin-bottom: 1rem; }
+  .row > * { flex: 1; }
+  button, .button { font: inherit; padding: .7rem 1rem; border-radius: .6rem; border: 1px solid var(--accent); background: var(--accent); color: white; text-align: center; cursor: pointer; }
+  button.plain, .button.plain { background: transparent; color: var(--accent); }
+  button:disabled { opacity: .5; }
+  input[type=text] { font: inherit; padding: .7rem; border-radius: .6rem; border: 1px solid var(--line); width: 100%; }
+  input[type=file] { display: none; }
+  progress { width: 100%; }
+  .error { color: #d33; }
+  .tap { position: relative; }
+  .tap img, .pair img, video { width: 100%; border-radius: .4rem; display: block; background: #0003; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin: .5rem 0 1rem; }
+  .pair figure { margin: 0; }
+  .pair figcaption { font-size: .85rem; text-align: center; color: var(--muted); }
+  .badge { font-size: .8rem; padding: .1rem .45rem; border-radius: 1rem; border: 1px solid var(--line); white-space: nowrap; }
+  .badge.best { border-color: #d9a400; color: #d9a400; }
+  .badge.sent { border-color: #2a9d55; color: #2a9d55; }
+  select { font: inherit; padding: .4rem; }
+</style>
+</head>
+<body>
+<header><a id="back" href="#/" hidden>‹</a><h1 id="title">Ghost replay</h1></header>
+<main id="main"></main>
+<script>
+"use strict";
+const LIMBS = { LH: "left hand", RH: "right hand", LF: "left foot", RF: "right foot" };
+const STATUS = { queued: "waiting", analyzing: "analysing", needs_tap: "which one is you?", done: "ready", failed: "failed" };
+const main = document.getElementById("main");
+let timer = null;
+let uploading = false;
+// One upload bar and error line for the whole page, put back into each redrawn problem screen, so a
+// redraw (or a file picked from an input that a redraw replaced) never loses the upload's progress
+// or its error.
+const uploadBar = h("progress", { max: 1, value: 0, hidden: true });
+const uploadErr = h("p", { class: "error" });
+let uploadFor = null;
+
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, "");
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+  return el;
+}
+
+async function api(path, options = {}) {
+  const r = await fetch(path, options);
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { msg = (await r.json()).detail || msg; } catch {}
+    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+  }
+  return r.json();
+}
+const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const secs = t => t == null ? "" : `${t.toFixed(1)} s`;
+
+function screen(title, back, ...kids) {
+  document.getElementById("title").textContent = title;
+  const b = document.getElementById("back");
+  b.hidden = !back;
+  if (back) b.href = back;
+  main.replaceChildren(...kids);
+}
+
+function poll(fn, ms = 3000) { clearTimeout(timer); timer = setTimeout(fn, ms); }
+
+// Checks every few seconds and redraws only when a status has changed and no upload is running,
+// so a redraw never replaces the upload bar, an error message or a playing video.
+function watch(url, statuses, redraw) {
+  poll(async () => {
+    try {
+      if (!uploading && statuses(await api(url)) !== statuses.current) return redraw();
+    } catch {}
+    watch(url, statuses, redraw);
+  });
+}
+
+async function home() {
+  const problems = await api("/api/problems");
+  const input = h("input", { type: "text", placeholder: "New problem, e.g. pink V4 by the door", maxlength: 100 });
+  const err = h("p", { class: "error" });
+  async function add(e) {
+    e.preventDefault();
+    if (!input.value.trim()) return;
+    try { const p = await post("/api/problems", { name: input.value }); location.hash = `#/p/${p.id}`; }
+    catch (x) { err.textContent = x.message; }
+  }
+  screen("Ghost replay", null,
+    h("form", { class: "row", onsubmit: add }, input, h("button", { style: "flex:0" }, "Add")), err,
+    problems.length ? h("ul", { class: "list" }, problems.map(p =>
+      h("li", {}, h("a", { href: `#/p/${p.id}` }, h("span", {}, p.name, " ", p.sent ? h("span", { class: "badge sent" }, "sent") : null),
+        h("span", { class: "muted" }, `${p.attempts} attempt${p.attempts === 1 ? "" : "s"}`)))))
+      : h("p", { class: "muted" }, "No problems yet. Add the one you are trying."));
+}
+
+function upload(problemId, file, bar, err, done) {
+  const form = new FormData();
+  form.append("file", file);
+  const x = new XMLHttpRequest();
+  x.open("POST", `/api/problems/${problemId}/attempts`);
+  x.upload.onprogress = e => { if (e.lengthComputable) bar.value = e.loaded / e.total; };
+  x.onloadend = () => { uploading = false; };
+  x.onload = () => {
+    bar.hidden = true;
+    if (x.status === 201) done(JSON.parse(x.responseText));
+    else { try { err.textContent = JSON.parse(x.responseText).detail; } catch { err.textContent = `Upload failed (${x.status})`; } }
+  };
+  x.onerror = () => { bar.hidden = true; err.textContent = "Upload failed: no connection. The clip is still in Photos; add it again later."; };
+  bar.hidden = false; bar.value = 0; err.textContent = "";
+  uploading = true;
+  uploadFor = problemId;
+  x.send(form);
+}
+
+async function problem(id) {
+  const p = await api(`/api/problems/${id}`);
+  const bar = uploadBar, err = uploadErr;
+  if (uploadFor !== id) err.textContent = "";
+  bar.hidden = !(uploading && uploadFor === id);
+  const picker = capture => {
+    const input = h("input", { type: "file", accept: "video/*", capture: capture ? "environment" : false,
+      onchange: () => { if (input.files[0]) upload(id, input.files[0], bar, err, () => { if (location.hash === `#/p/${id}`) problem(id); }); } });
+    return input;
+  };
+  const film = picker(true), photos = picker(false);
+  screen(p.name, "#/",
+    h("div", { class: "row" },
+      h("button", { onclick: () => film.click() }, "Film attempt"),
+      h("button", { class: "plain", onclick: () => photos.click() }, "Add clip")),
+    film, photos, bar, err,
+    p.attempts.length ? h("ul", { class: "list" }, p.attempts.slice().reverse().map(a =>
+      h("li", {}, h("a", { href: `#/a/${a.id}` },
+        h("span", {}, `Attempt ${a.number} `, a.id === p.best ? h("span", { class: "badge best" }, "best") : null, " ",
+          a.sent ? h("span", { class: "badge sent" }, "sent") : null),
+        h("span", { class: "muted" }, a.status === "done" ? (a.end != null ? `ends at ${secs(a.end)}` : "ready") : STATUS[a.status])))))
+      : h("p", { class: "muted" }, "No attempts yet. Film one, or add a clip from Photos."));
+  const statuses = d => d.attempts.map(a => a.status).join();
+  statuses.current = statuses(p);
+  watch(`/api/problems/${id}`, statuses, () => problem(id));
+}
+
+function lastSeconds(id) {
+  const v = h("video", { src: `/api/attempts/${id}/clip`, controls: true, playsinline: true, muted: true, preload: "metadata" });
+  v.addEventListener("loadedmetadata", () => { v.currentTime = Math.max(0, v.duration - 5); v.play().catch(() => {}); }, { once: true });
+  return v;
+}
+
+function tapScreen(a, back) {
+  let t = a.tap.t;
+  const img = h("img", { alt: "A frame of the clip with each person boxed" });
+  const err = h("p", { class: "error" });
+  const label = h("span", { class: "muted" });
+  const show = () => { img.src = `/api/attempts/${a.id}/frame?t=${t.toFixed(2)}&people=true`; label.textContent = secs(t); };
+  const step = d => { t = Math.min(Math.max(0, t + d), a.tap.duration); show(); };
+  img.addEventListener("click", async e => {
+    const r = img.getBoundingClientRect();
+    const x = (e.clientX - r.left) * img.naturalWidth / r.width, y = (e.clientY - r.top) * img.naturalHeight / r.height;
+    err.textContent = "";
+    try { await post(`/api/attempts/${a.id}/tap`, { t, x, y }); attempt(a.id); }
+    catch (x) { err.textContent = x.message; }
+  });
+  show();
+  screen(`Attempt ${a.number}`, back,
+    h("p", {}, "Which one is you? Tap yourself on the wall."),
+    h("div", { class: "tap" }, img),
+    h("div", { class: "row", style: "align-items:center;margin-top:.5rem" },
+      h("button", { class: "plain", onclick: () => step(-2) }, "‹ 2 s"), h("span", { style: "text-align:center" }, label),
+      h("button", { class: "plain", onclick: () => step(2) }, "2 s ›")),
+    err);
+}
+
+function splitText(c, n) {
+  const sp = c.split, ref = `attempt ${c.reference.number}`;
+  if (!sp) return `No split found. The two attempts share ${c.shared_hands.length} hand hold${c.shared_hands.length === 1 ? "" : "s"} in order.`;
+  const limb = LIMBS[sp.limb];
+  const [rs, re] = sp.reference_on, [as, ae] = sp.attempt_on;
+  return sp.leaves_first === "attempt"
+    ? `Split at the ${limb}: this attempt takes it off the hold after ${secs(ae - as)}, at ${secs(ae)}. In ${ref} it stays on for ${secs(re - rs)}.`
+    : `Split at the ${limb}: in ${ref} it comes off the hold after ${secs(re - rs)}. This attempt keeps it on for ${secs(ae - as)}, until ${secs(ae)}.`;
+}
+
+function splitPictures(a, c) {
+  // The moment the first foot leaves, and the same time on the hold in the other attempt.
+  const sp = c.split;
+  const [rs, re] = sp.reference_on, [as, ae] = sp.attempt_on;
+  const held = Math.min(re - rs, ae - as);
+  const pic = (id, t, caption) => h("figure", {}, h("img", { src: `/api/attempts/${id}/frame?t=${t.toFixed(2)}`, alt: caption }), h("figcaption", {}, caption));
+  return h("div", { class: "pair" },
+    pic(c.reference.id, rs + held + 0.2, `Attempt ${c.reference.number}`),
+    pic(a.id, as + held + 0.2, `Attempt ${a.number} (this one)`));
+}
+
+async function attempt(id, compareWith) {
+  const q = compareWith ? `?compare_with=${compareWith}` : "";
+  const a = await api(`/api/attempts/${id}${q}`);
+  const back = `#/p/${a.problem_id}`;
+  if (a.status === "needs_tap") return tapScreen(a, back);
+  if (a.status === "queued" || a.status === "analyzing") {
+    screen(`Attempt ${a.number}`, back,
+      h("p", {}, a.status === "queued" ? "Waiting for the clip before it." : "Analysing. This takes a few minutes; you can add the next attempt meanwhile."),
+      h("p", { class: "muted" }, "The last seconds of the clip:"), lastSeconds(a.id));
+    const status = d => d.status;
+    status.current = a.status;
+    return watch(`/api/attempts/${id}`, status, () => attempt(id, compareWith));
+  }
+  if (a.status === "failed") return screen(`Attempt ${a.number}`, back, h("p", { class: "error" }, a.reason || "Failed."), lastSeconds(a.id));
+
+  const sent = h("input", { type: "checkbox", checked: a.sent, onchange: async () => { await post(`/api/attempts/${a.id}/sent`, { sent: sent.checked }); attempt(id, compareWith); } });
+  const c = a.comparison;
+  const kids = [];
+  if (!c) kids.push(h("p", {}, "This is the first finished attempt at this problem. Add another to compare."));
+  else {
+    const choose = h("select", { onchange: () => attempt(id, choose.value) },
+      a.choices.map(b => h("option", { value: b.id, selected: b.id === c.reference.id }, `attempt ${b.number}${b.sent ? " (sent)" : ""}`)));
+    kids.push(h("p", {}, "Compared with ", choose, compareWith ? "" : " (the best so far)"), h("p", {}, splitText(c)));
+    if (c.split) kids.push(splitPictures(a, c));
+  }
+  kids.push(
+    h("p", { class: "muted" }, a.end != null ? `The attempt ends at ${secs(a.end)}.` : "No drop found, so the attempt's end is unknown."),
+    h("label", { class: "row", style: "align-items:center" }, h("span", { style: "flex:0" }, sent), h("span", {}, "I sent it")),
+    h("p", { class: "muted" }, "The last seconds:"), lastSeconds(a.id),
+    h("p", {}, h("a", { href: "#", onclick: e => { e.preventDefault(); tapScreen(a, back); } }, "Wrong person? Choose again")));
+  screen(`Attempt ${a.number}`, back, ...kids);
+}
+
+async function route() {
+  clearTimeout(timer);
+  const [, kind, id] = location.hash.split("/");
+  try {
+    if (kind === "p") await problem(+id);
+    else if (kind === "a") await attempt(+id);
+    else await home();
+  } catch (x) {
+    screen("Ghost replay", "#/", h("p", { class: "error" }, x.message));
+  }
+}
+addEventListener("hashchange", route);
+route();
+</script>
+</body>
+</html>

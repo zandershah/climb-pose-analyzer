@@ -82,3 +82,27 @@ curl -sL -o models/pose_landmarker_heavy.task \
 `uv run python scripts/check_samples.py` runs it on the sample clips in `samples/` and checks the
 results confirmed by eye in `tests/samples.toml`. The clips are personal footage, so this runs on
 devbox and not in CI. Analyses are cached in `output/replay/`; `--fresh` redoes them.
+
+## Ghost replay server
+
+`climb-replay-server` serves the phone page: pick or add a problem, film an attempt or add a clip
+from Photos, and see where it split from the best attempt so far.
+
+```
+uv run climb-replay-server --no-login        # on your own machine, at http://127.0.0.1:8000
+```
+
+- **One clip is analysed at a time,** in the background, with the heavy model (see above). An
+  analysis interrupted by a restart runs again when the server starts.
+- **"Which one is you?"** When someone else is in the picture, the page asks the climber to tap
+  themselves on one frame. Alone in the picture, the climber is followed without asking.
+- **The wall picture** of a problem is the first frame of its first clip.
+- **The best attempt** is a send, if one is marked, or else the attempt whose hands got highest
+  on the wall. Any other finished attempt can be chosen instead.
+- **Data** goes in `data/` (git-ignored; change it with `--data-dir`): a SQLite file and, per
+  attempt, the clip as uploaded and its analysis.
+
+**Login** is left to a proxy in front. Every request must carry the proxy's user header
+(`Remote-User` by default, `--user-header` to change it), or it gets 401. The server listens on
+127.0.0.1 unless `--host` says otherwise, so only the proxy can reach it. `--no-login` turns the
+check off.
