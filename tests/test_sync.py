@@ -7,8 +7,8 @@ from climb_pose_analyzer.replay.sync import in_order, timeline
 def test_the_faster_attempt_waits_at_each_pinned_moment():
     # a reaches the hold 2 s in, b 5 s in; both then take 1 s to the next one.
     tl = timeline([(2.0, 5.0), (3.0, 6.0)], 10.0, 8.0)
-    assert tl.when(5.0) == pytest.approx(tl.when_a(2.0), abs=0.06)
-    assert tl.when(6.0) == pytest.approx(tl.when_a(3.0), abs=0.06)
+    assert tl.first(tl.b, 5.0) == pytest.approx(tl.first(tl.a, 2.0), abs=0.06)
+    assert tl.first(tl.b, 6.0) == pytest.approx(tl.first(tl.a, 3.0), abs=0.06)
     # During the lead-in a holds its first frame until it has 2 s left to the pin.
     assert tl.a[0] == 0.0 and tl.b[0] == 0.0
     assert tl.a[np.searchsorted(tl.times, 2.5)] == pytest.approx(0.0)

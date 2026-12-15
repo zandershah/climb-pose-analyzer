@@ -25,12 +25,9 @@ class Timeline:
     def length(self) -> float:
         return float(self.times[-1])
 
-    def when(self, b_time: float) -> float:
-        """The first timeline time at which attempt b reaches b_time."""
-        return float(self.times[min(int(np.searchsorted(self.b, b_time - 1e-9)), len(self.b) - 1)])
-
-    def when_a(self, a_time: float) -> float:
-        return float(self.times[min(int(np.searchsorted(self.a, a_time - 1e-9)), len(self.a) - 1)])
+    def first(self, clip_times: np.ndarray, t: float) -> float:
+        """The first timeline time at which a clip (self.a or self.b) reaches clip time t."""
+        return float(self.times[min(int(np.searchsorted(clip_times, t - 1e-9)), len(clip_times) - 1)])
 
 
 def in_order(anchors: list[tuple[float, float]]) -> list[tuple[float, float]]:

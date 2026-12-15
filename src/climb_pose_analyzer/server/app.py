@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import logging
 import shutil
+import threading
 from contextlib import asynccontextmanager
 from importlib import resources
 from pathlib import Path
@@ -30,6 +31,9 @@ from .store import DONE, NEEDS_TAP, Attempt, ClimberSummary, Store
 VIDEO_SUFFIXES = {".mov", ".mp4", ".m4v", ".3gp", ".webm"}
 MAX_UPLOAD_BYTES = 2 * 1024**3
 _CHUNK = 1024 * 1024
+# Opening a clip and decoding a frame takes about a second and a few hundred MB, so a strip of
+# thumbnails requested all at once must not decode them all at once.
+_decoding = threading.BoundedSemaphore(2)
 
 
 class NewProblem(BaseModel):
@@ -215,7 +219,8 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
         clip = load_analysis(a)
         i = clip.frame_at(t)
         try:
-            img = frame_at(store.clip_path(a), i)
+            with _decoding:
+                img = frame_at(store.clip_path(a), i)
         except (RuntimeError, ValueError) as e:
             raise HTTPException(404, str(e)) from e
         if people:
@@ -223,7 +228,9 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
         if width is not None and 16 <= width < img.shape[1]:
             img = cv2.resize(img, (width, round(img.shape[0] * width / img.shape[1])), interpolation=cv2.INTER_AREA)
         ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
-        return Response(jpg.tobytes(), media_type="image/jpeg", headers={"X-Frame-Time": f"{clip.times[i]:.3f}"})
+        # A finished clip's frames never change, so the phone can keep them.
+        headers = {"X-Frame-Time": f"{clip.times[i]:.3f}", "Cache-Control": "private, max-age=86400"}
+        return Response(jpg.tobytes(), media_type="image/jpeg", headers=headers)
 
     @app.get("/api/attempts/{attempt_id}/clip")
     def clip_file(attempt_id: int) -> FileResponse:
@@ -252,9 +259,9 @@ def player_json(c: Comparison, ref: ClimberSummary, att: ClimberSummary) -> dict
     sp = c.split
     if sp is not None:
         # Paused at the moment the first of the two feet leaves the hold.
-        opens = tl.when(sp.b_end) if sp.leaves_first == "b" else tl.when_a(sp.a_end)
+        opens = tl.first(tl.b, sp.b_end) if sp.leaves_first == "b" else tl.first(tl.a, sp.a_end)
     elif att.end is not None:
-        opens = max(0.0, tl.when(att.end) - 2.0)
+        opens = max(0.0, tl.first(tl.b, att.end) - 2.0)
     else:
         opens = 0.0
     return {

@@ -277,3 +277,21 @@ def test_the_player_timeline_comes_with_a_comparison(setup):
     assert len(pl["reference"]) == len(pl["attempt"]) == round(pl["length"] / pl["step"]) + 1
     assert pl["reference"][-1] == pytest.approx(179 / FPS, abs=1e-3)
     assert 0 <= pl["opens"] <= pl["length"]
+
+
+@pytest.mark.parametrize("a_on, b_on", [(6.0, 2.0), (2.0, 6.0)])
+def test_the_player_opens_where_the_first_foot_leaves(a_on, b_on):
+    from climb_pose_analyzer.replay.compare import Comparison, Split
+    from climb_pose_analyzer.server.app import player_json
+
+    hand = lambda t: Rest("LH", t, t + 1.0, np.array([100.0, 300.0]), 0.9)
+    # The shared hand hold is at 1 s in the reference and 3 s in the attempt; the left foot goes
+    # on 2 s later in both and stays on for a_on and b_on seconds.
+    split = Split("LF", 3.0, 3.0 + a_on, 5.0, 5.0 + b_on, np.array([120.0, 500.0]))
+    c = Comparison([(hand(1.0), hand(3.0))], split)
+    ref, att = ClimberSummary(TORSO, 12.0, 11.0, [11.0], [], 1.0), ClimberSummary(TORSO, 14.0, 13.0, [13.0], [], 1.0)
+    p = player_json(c, ref, att)
+    i = round(p["opens"] / p["step"])
+    leaves = min(a_on, b_on)
+    assert p["reference"][i] == pytest.approx(3.0 + leaves, abs=0.06)
+    assert p["attempt"][i] == pytest.approx(5.0 + leaves, abs=0.06)

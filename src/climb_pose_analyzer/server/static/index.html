@@ -219,7 +219,7 @@ function player(a, c) {
   const slider = h("input", { type: "range", min: 0, max: p.length, step: p.step, "aria-label": "Position in both attempts" });
   const label = h("span", { class: "muted" });
   const playBtn = h("button", {}, "Play"), slowBtn = h("button", { class: "plain" }, "½×");
-  const splitBtn = h("button", { class: "plain" }, c.split ? "Split" : "Start");
+  const splitBtn = h("button", { class: "plain" }, c.split ? "Split" : a.end != null ? "Before the drop" : "Start");
   let T = p.opens, playing = false, rate = 1, last = null;
   const index = T => Math.min(Math.max(T / p.step, 0), p.attempt.length - 1);
   const at = (arr, T) => { const x = index(T), i = Math.floor(x), j = Math.min(i + 1, arr.length - 1); return arr[i] + (arr[j] - arr[i]) * (x - i); };
@@ -276,16 +276,17 @@ async function drops(a, box) {
   const v = h("video", { playsinline: true, muted: true, controls: true, hidden: true });
   let loop = null;
   v.addEventListener("timeupdate", () => { if (loop && v.currentTime > loop[1]) v.currentTime = loop[0]; });
-  const play = b => {
-    loop = [Math.max(0, b.end - 3), b.end + 0.5];
+  const play = (b, row) => {
+    loop = [Math.max(0, b.end - 2), b.end + 0.5];
+    row.after(v);  // under the tapped row, so it plays where the climber is looking
     v.hidden = false;
     v.src = `/api/attempts/${b.id}/clip`;
     v.addEventListener("loadedmetadata", () => { v.currentTime = loop[0]; v.play().catch(() => {}); }, { once: true });
   };
   box.replaceChildren(
-    h("p", { class: "muted" }, "Two seconds before each drop, in half-second steps. Tap a row to play it."),
+    h("p", { class: "muted" }, "Two seconds before each drop, in half-second steps. Tap a row to play them."),
     v,
-    rows.map(b => h("div", { class: `drop${b.id === a.id ? " this" : ""}`, onclick: () => play(b) },
+    ...rows.map(b => h("div", { class: `drop${b.id === a.id ? " this" : ""}`, onclick: e => play(b, e.currentTarget) },
       h("div", { class: "muted" }, `Attempt ${b.number}${b.id === a.id ? " (this one)" : ""}${b.sent ? " · sent" : ""} · drop at ${secs(b.end)}`),
       h("div", { class: "strip" }, BEFORE_DROP.map(d =>
         h("img", { loading: "lazy", alt: `${-d} s before the drop`, src: `/api/attempts/${b.id}/frame?t=${Math.max(0, b.end + d).toFixed(2)}&width=160` }))))));
