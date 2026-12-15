@@ -265,3 +265,15 @@ def test_queued_is_set_before_processing(tmp_path):
     a = store.add_attempt(p.id, "c.mov", ".mov")
     w.Worker(store, FakeAnalyzer()).submit(a.id)
     assert store.attempt(a.id).status == QUEUED
+
+
+def test_the_player_timeline_comes_with_a_comparison(setup):
+    client, _, analyzer, worker = setup
+    analyzer.clips[b"clip-one"] = clip_of([climb()])
+    p = client.post("/api/problems", json={"name": "pink"}).json()
+    upload(client, worker, p["id"], b"clip-one")
+    b = upload(client, worker, p["id"], b"clip-one")
+    pl = b["comparison"]["player"]
+    assert len(pl["reference"]) == len(pl["attempt"]) == round(pl["length"] / pl["step"]) + 1
+    assert pl["reference"][-1] == pytest.approx(179 / FPS, abs=1e-3)
+    assert 0 <= pl["opens"] <= pl["length"]

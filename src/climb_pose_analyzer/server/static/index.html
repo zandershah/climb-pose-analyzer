@@ -34,6 +34,15 @@
   .badge.best { border-color: #d9a400; color: #d9a400; }
   .badge.sent { border-color: #2a9d55; color: #2a9d55; }
   select { font: inherit; padding: .4rem; }
+  input[type=range] { width: 100%; margin: .25rem 0 .5rem; }
+  .controls { display: flex; gap: .5rem; align-items: center; margin-bottom: 1rem; }
+  .controls .muted { flex: 1; text-align: right; }
+  details { margin: 1rem 0; }
+  summary { font-weight: 600; cursor: pointer; padding: .5rem 0; }
+  .drop { margin: .5rem 0 1rem; cursor: pointer; }
+  .drop.this { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: .3rem; }
+  .strip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; }
+  .strip img { width: 100%; display: block; }
 </style>
 </head>
 <body>
@@ -81,7 +90,7 @@ function screen(title, back, ...kids) {
   const b = document.getElementById("back");
   b.hidden = !back;
   if (back) b.href = back;
-  main.replaceChildren(...kids);
+  main.replaceChildren(...kids.flat().filter(k => k != null && k !== false));
 }
 
 function poll(fn, ms = 3000) { clearTimeout(timer); timer = setTimeout(fn, ms); }
@@ -201,15 +210,85 @@ function splitText(c, n) {
     : `Split at the ${limb}: in ${ref} it comes off the hold after ${secs(re - rs)}. This attempt keeps it on for ${secs(ae - as)}, until ${secs(ae)}.`;
 }
 
-function splitPictures(a, c) {
-  // The moment the first foot leaves, and the same time on the hold in the other attempt.
-  const sp = c.split;
-  const [rs, re] = sp.reference_on, [as, ae] = sp.attempt_on;
-  const held = Math.min(re - rs, ae - as);
-  const pic = (id, t, caption) => h("figure", {}, h("img", { src: `/api/attempts/${id}/frame?t=${t.toFixed(2)}`, alt: caption }), h("figcaption", {}, caption));
-  return h("div", { class: "pair" },
-    pic(c.reference.id, rs + held + 0.2, `Attempt ${c.reference.number}`),
-    pic(a.id, as + held + 0.2, `Attempt ${a.number} (this one)`));
+function player(a, c) {
+  // Both clips follow one timeline from the server: between pinned moments both play, and the
+  // one that gets to the next pinned moment first waits there for the other.
+  const p = c.player;
+  const video = id => h("video", { src: `/api/attempts/${id}/clip`, playsinline: true, muted: true, preload: "auto" });
+  const vr = video(c.reference.id), va = video(a.id);
+  const slider = h("input", { type: "range", min: 0, max: p.length, step: p.step, "aria-label": "Position in both attempts" });
+  const label = h("span", { class: "muted" });
+  const playBtn = h("button", {}, "Play"), slowBtn = h("button", { class: "plain" }, "½×");
+  const splitBtn = h("button", { class: "plain" }, c.split ? "Split" : "Start");
+  let T = p.opens, playing = false, rate = 1, last = null;
+  const index = T => Math.min(Math.max(T / p.step, 0), p.attempt.length - 1);
+  const at = (arr, T) => { const x = index(T), i = Math.floor(x), j = Math.min(i + 1, arr.length - 1); return arr[i] + (arr[j] - arr[i]) * (x - i); };
+  const moving = (arr, T) => { const i = Math.min(Math.round(index(T)), arr.length - 2); return arr[i + 1] > arr[i] + 1e-6; };
+  function place(v, arr, play) {
+    const target = at(arr, T);
+    if (play && moving(arr, T)) {
+      if (v.paused) { v.currentTime = target; v.playbackRate = rate; v.play().catch(() => {}); }
+      else if (Math.abs(v.currentTime - target) > 0.3) v.currentTime = target;
+    } else {
+      if (!v.paused) v.pause();
+      if (Math.abs(v.currentTime - target) > 0.04) v.currentTime = target;
+    }
+  }
+  function show(play) {
+    place(vr, p.reference, play); place(va, p.attempt, play);
+    slider.value = T;
+    label.textContent = `${secs(at(p.reference, T))} · ${secs(at(p.attempt, T))}`;
+  }
+  function stop() { playing = false; last = null; playBtn.textContent = "Play"; show(false); }
+  function tick(now) {
+    if (!playing) return;
+    if (!document.contains(va)) { playing = false; return; }
+    if (last != null) T = Math.min(p.length, T + (now - last) / 1000 * rate);
+    last = now;
+    show(true);
+    if (T >= p.length) return stop();
+    requestAnimationFrame(tick);
+  }
+  playBtn.onclick = () => {
+    if (playing) return stop();
+    if (T >= p.length) T = 0;
+    playing = true; playBtn.textContent = "Pause";
+    requestAnimationFrame(tick);
+  };
+  slowBtn.onclick = () => { rate = rate === 1 ? 0.5 : 1; slowBtn.textContent = rate === 1 ? "½×" : "1×"; vr.playbackRate = va.playbackRate = rate; };
+  splitBtn.onclick = () => { if (playing) stop(); T = p.opens; show(false); };
+  slider.addEventListener("input", () => { if (playing) stop(); T = +slider.value; show(false); });
+  for (const v of [vr, va]) v.addEventListener("loadedmetadata", () => show(false), { once: true });
+  const fig = (v, caption) => h("figure", {}, v, h("figcaption", {}, caption));
+  return h("div", {},
+    h("div", { class: "pair" }, fig(vr, `Attempt ${c.reference.number}`), fig(va, `Attempt ${a.number} (this one)`)),
+    slider, h("div", { class: "controls" }, playBtn, slowBtn, splitBtn, label));
+}
+
+const BEFORE_DROP = [-2, -1.5, -1, -0.5, 0];
+
+async function drops(a, box) {
+  // The last two seconds before each attempt's drop, one row per attempt, so attempts that all
+  // fail at the same move can be compared at the moment they fail.
+  const p = await api(`/api/problems/${a.problem_id}`);
+  const rows = p.attempts.filter(b => b.status === "done" && b.end != null).reverse();
+  if (!rows.length) return box.replaceChildren(h("p", { class: "muted" }, "No attempt has a drop found yet."));
+  const v = h("video", { playsinline: true, muted: true, controls: true, hidden: true });
+  let loop = null;
+  v.addEventListener("timeupdate", () => { if (loop && v.currentTime > loop[1]) v.currentTime = loop[0]; });
+  const play = b => {
+    loop = [Math.max(0, b.end - 3), b.end + 0.5];
+    v.hidden = false;
+    v.src = `/api/attempts/${b.id}/clip`;
+    v.addEventListener("loadedmetadata", () => { v.currentTime = loop[0]; v.play().catch(() => {}); }, { once: true });
+  };
+  box.replaceChildren(
+    h("p", { class: "muted" }, "Two seconds before each drop, in half-second steps. Tap a row to play it."),
+    v,
+    rows.map(b => h("div", { class: `drop${b.id === a.id ? " this" : ""}`, onclick: () => play(b) },
+      h("div", { class: "muted" }, `Attempt ${b.number}${b.id === a.id ? " (this one)" : ""}${b.sent ? " · sent" : ""} · drop at ${secs(b.end)}`),
+      h("div", { class: "strip" }, BEFORE_DROP.map(d =>
+        h("img", { loading: "lazy", alt: `${-d} s before the drop`, src: `/api/attempts/${b.id}/frame?t=${Math.max(0, b.end + d).toFixed(2)}&width=160` }))))));
 }
 
 async function attempt(id, compareWith) {
@@ -235,12 +314,18 @@ async function attempt(id, compareWith) {
     const choose = h("select", { onchange: () => attempt(id, choose.value) },
       a.choices.map(b => h("option", { value: b.id, selected: b.id === c.reference.id }, `attempt ${b.number}${b.sent ? " (sent)" : ""}`)));
     kids.push(h("p", {}, "Compared with ", choose, compareWith ? "" : " (the best so far)"), h("p", {}, splitText(c)));
-    if (c.split) kids.push(splitPictures(a, c));
+    kids.push(player(a, c));
   }
+  const dropBox = h("div", {});
+  const dropDetails = h("details", {}, h("summary", {}, "Before each drop"), dropBox);
+  dropDetails.addEventListener("toggle", () => {
+    if (dropDetails.open && !dropBox.childElementCount) drops(a, dropBox).catch(x => dropBox.replaceChildren(h("p", { class: "error" }, x.message)));
+  });
   kids.push(
     h("p", { class: "muted" }, a.end != null ? `The attempt ends at ${secs(a.end)}.` : "No drop found, so the attempt's end is unknown."),
     h("label", { class: "row", style: "align-items:center" }, h("span", { style: "flex:0" }, sent), h("span", {}, "I sent it")),
-    h("p", { class: "muted" }, "The last seconds:"), lastSeconds(a.id),
+    c ? null : h("p", { class: "muted" }, "The last seconds:"), c ? null : lastSeconds(a.id),
+    dropDetails,
     h("p", {}, h("a", { href: "#", onclick: e => { e.preventDefault(); tapScreen(a, back); } }, "Wrong person? Choose again")));
   screen(`Attempt ${a.number}`, back, ...kids);
 }

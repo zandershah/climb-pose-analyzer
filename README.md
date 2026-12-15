@@ -97,6 +97,10 @@ uv run climb-replay-server --no-login        # on your own machine, at http://12
 - **"Which one is you?"** When someone else is in the picture, the page asks the climber to tap
   themselves on one frame. Alone in the picture, the climber is followed without asking.
 - **The wall picture** of a problem is the first frame of its first clip.
+- **The result** plays both attempts side by side in step: they are pinned together where
+  both hands arrive on a shared hold and where the split foot goes on, and the faster one waits
+  at each of these. It opens paused where the first of the two feet leaves. "Before each drop"
+  shows the last two seconds before each attempt's drop, one row per attempt.
 - **The best attempt** is a send, if one is marked, or else the attempt whose hands got highest
   on the wall. Any other finished attempt can be chosen instead.
 - **Data** goes in `data/` (git-ignored; change it with `--data-dir`): a SQLite file and, per
