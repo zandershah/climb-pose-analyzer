@@ -408,9 +408,10 @@ function lastSeconds(id) {
 }
 
 function attemptNotes(a, redraw) {
+  // One flat list: screen() and h() unpack only one level.
   return [h("h2", { class: "day" }, "Notes about this attempt"),
-    a.notes.map(n => noteItem(n, redraw, false)),
-    noteForm(a.problem_id, a.id, "What happened on this one?", redraw)];
+    ...a.notes.map(n => noteItem(n, redraw, false)),
+    ...noteForm(a.problem_id, a.id, "What happened on this one?", redraw)];
 }
 
 function tapScreen(a, back) {
