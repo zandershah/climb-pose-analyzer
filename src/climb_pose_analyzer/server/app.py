@@ -223,11 +223,12 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
     def get_problem(problem_id: int) -> dict:
         p = problem_or_404(problem_id)
         attempts = store.attempts(p.id)
+        nums = {a.id: i + 1 for i, a in enumerate(attempts)}
         best = w.best_attempt(store, p.id)
         return problem_json(p) | {
             "best": best.id if best else None,
-            "attempts": [attempt_json(a, i + 1) for i, a in enumerate(attempts)],
-            "notes": [note_json(n, {a.id: i + 1 for i, a in enumerate(attempts)}) for n in store.notes(p.id)],
+            "attempts": [attempt_json(a, nums[a.id]) for a in attempts],
+            "notes": [note_json(n, nums) for n in store.notes(p.id)],
         }
 
     @app.post("/api/problems/{problem_id}/notes", status_code=201)

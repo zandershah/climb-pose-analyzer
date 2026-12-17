@@ -218,8 +218,11 @@ function noteItem(n, redraw, showAttempt = true) {
       box,
       h("div", { class: "row", style: "margin:0" },
         h("button", {}, "Save"),
-        h("button", { type: "button", class: "plain", onclick: act(() => { if (!confirm("Delete this note?")) throw new Error("Kept."); return fetch(`/api/notes/${n.id}`, { method: "DELETE" }); }) }, "Delete"),
-        h("button", { type: "button", class: "plain", onclick: () => { editing = false; view(); } }, "Cancel")),
+        h("button", { type: "button", class: "plain", onclick: act(() => { if (!confirm("Delete this note?")) throw new Error("Kept."); return fetch(`/api/notes/${n.id}`, { method: "DELETE" }).then(r => { if (!r.ok) throw new Error(`Delete failed (${r.status})`); }); }) }, "Delete"),
+        h("button", { type: "button", class: "plain", onclick: e => {
+          e.stopPropagation();  // or the click reaches the note again and reopens the editor
+          editing = false; view();
+        } }, "Cancel")),
       err));
     box.focus();
   };
@@ -318,9 +321,11 @@ async function problem(id) {
         // Cleared at once, so picking the same clip again (after Cancel) fires another change.
         const f = input.files[0];
         input.value = "";
-        if (f) offerTrim(id, f, trim => upload(id, f, bar, err, () => {
-          // Not while editing, so typed text is kept; the check every few seconds shows the clip after Save.
-          if (location.hash === `#/p/${id}` && !editing) problem(id);
+        if (f) offerTrim(id, f, trim => upload(id, f, bar, err, function shown() {
+          // Not while something is typed or edited: tried again every few seconds until it can be.
+          if (location.hash !== `#/p/${id}`) return;
+          if (editing || typing()) return poll(shown);
+          problem(id);
         }, trim));
       } });
     return input;
@@ -338,6 +343,9 @@ async function problem(id) {
     film, photos, trimFor === id ? trimPanel : null, bar, err,
     noteForm(id, null, "Write a note: beta, what failed…", () => problem(id)),
     timeline(p));
+  // Only queued and analysing attempts change by themselves; with none, the page has nothing to wait
+  // for and fetches nothing (the notes make each check a few kilobytes).
+  if (!p.attempts.some(a => a.status === "queued" || a.status === "analyzing")) return;
   const statuses = d => d.attempts.map(a => a.status).join();
   statuses.current = statuses(p);
   watch(`/api/problems/${id}`, statuses, () => problem(id));
@@ -399,6 +407,12 @@ function lastSeconds(id) {
   return v;
 }
 
+function attemptNotes(a, redraw) {
+  return [h("h2", { class: "day" }, "Notes about this attempt"),
+    a.notes.map(n => noteItem(n, redraw, false)),
+    noteForm(a.problem_id, a.id, "What happened on this one?", redraw)];
+}
+
 function tapScreen(a, back) {
   let t = a.tap.t;
   const img = h("img", { alt: "A frame of the clip with each person boxed" });
@@ -420,7 +434,7 @@ function tapScreen(a, back) {
     h("div", { class: "row", style: "align-items:center;margin-top:.5rem" },
       h("button", { class: "plain", onclick: () => step(-2) }, "‹ 2 s"), h("span", { style: "text-align:center" }, label),
       h("button", { class: "plain", onclick: () => step(2) }, "2 s ›")),
-    err);
+    err, attemptNotes(a, () => attempt(a.id)));
 }
 
 function splitText(c, n) {
@@ -524,12 +538,16 @@ async function attempt(id, compareWith) {
   if (a.status === "queued" || a.status === "analyzing") {
     screen(`Attempt ${a.number}`, back,
       h("p", {}, a.status === "queued" ? "Waiting for the clip before it." : "Analysing. This takes a few minutes; you can add the next attempt meanwhile."),
-      h("p", { class: "muted" }, "The last seconds of the clip:"), lastSeconds(a.id));
+      h("p", { class: "muted" }, "The last seconds of the clip:"), lastSeconds(a.id),
+      attemptNotes(a, () => attempt(id, compareWith)));
     const status = d => d.status;
     status.current = a.status;
     return watch(`/api/attempts/${id}`, status, () => attempt(id, compareWith));
   }
-  if (a.status === "failed") return screen(`Attempt ${a.number}`, back, h("p", { class: "error" }, a.reason || "Failed."), lastSeconds(a.id));
+  if (a.status === "failed") {
+    return screen(`Attempt ${a.number}`, back, h("p", { class: "error" }, a.reason || "Failed."), lastSeconds(a.id),
+      attemptNotes(a, () => attempt(id, compareWith)));
+  }
 
   const sent = h("input", { type: "checkbox", checked: a.sent, onchange: async () => { await post(`/api/attempts/${a.id}/sent`, { sent: sent.checked }); attempt(id, compareWith); } });
   const c = a.comparison;
@@ -551,9 +569,7 @@ async function attempt(id, compareWith) {
     h("label", { class: "row", style: "align-items:center" }, h("span", { style: "flex:0" }, sent), h("span", {}, "I sent it")),
     c ? null : h("p", { class: "muted" }, "The last seconds:"), c ? null : lastSeconds(a.id),
     dropDetails,
-    h("h2", { class: "day" }, "Notes about this attempt"),
-    a.notes.map(n => noteItem(n, () => attempt(id, compareWith), false)),
-    noteForm(a.problem_id, a.id, "What happened on this one?", () => attempt(id, compareWith)),
+    attemptNotes(a, () => attempt(id, compareWith)),
     h("p", {}, h("a", { href: "#", onclick: e => { e.preventDefault(); tapScreen(a, back); } }, "Wrong person? Choose again")));
   screen(`Attempt ${a.number}`, back, ...kids);
 }
