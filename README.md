@@ -104,6 +104,9 @@ uv run climb-replay-server --no-login        # on your own machine, at http://12
   it is the problem's photo in the list, so the list loads no clips.
 - **A problem** has a name, grade, gym, wall and status (project or sent). The list shows
   projects first. Marking an attempt as a send also marks its problem sent.
+- **Notes** are written on a problem's page, or on an attempt's page to tie them to that
+  attempt. The problem's page shows attempts and notes in one list by date, newest first; tap a
+  note to change or delete it. Notes are kept in the database only.
 - **The result** plays both attempts side by side in step: they are pinned together where
   both hands arrive on a shared hold and where the split foot goes on, and the faster one waits
   at each of these. It opens paused where the first of the two feet leaves. "Before each drop"

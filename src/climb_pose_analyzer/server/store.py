@@ -7,6 +7,8 @@ Layout under the data directory:
     attempts/<id>/clip.<ext>             the uploaded clip, kept as sent
     attempts/<id>/analysis.npz           poses and wall placement (the slow step)
     attempts/<id>/climber.json           the followed climber's rests, drops and end
+
+Written notes are only in the database.
 """
 
 from __future__ import annotations
@@ -46,6 +48,13 @@ CREATE TABLE IF NOT EXISTS attempts (
     trim_start REAL,
     trim_end REAL
 );
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY,
+    problem_id INTEGER NOT NULL REFERENCES problems(id),
+    attempt_id INTEGER REFERENCES attempts(id),
+    created TEXT NOT NULL,
+    text TEXT NOT NULL
+);
 """
 # Columns added after the first version, for databases made before them.
 _ADDED_COLUMNS = {
@@ -83,6 +92,17 @@ class Attempt:
     sent: bool
     trim_start: float | None = None
     trim_end: float | None = None
+
+
+@dataclass
+class Note:
+    """Written by the climber about a problem, or about one attempt at it."""
+
+    id: int
+    problem_id: int
+    attempt_id: int | None
+    created: str
+    text: str
 
 
 @dataclass
@@ -258,6 +278,35 @@ class Store:
     def set_sent(self, attempt_id: int, sent: bool) -> None:
         with self._lock, self._db:
             self._db.execute("UPDATE attempts SET sent = ? WHERE id = ?", (int(sent), attempt_id))
+
+
+    def add_note(self, problem_id: int, text: str, attempt_id: int | None = None) -> Note:
+        with self._lock, self._db:
+            cur = self._db.execute(
+                "INSERT INTO notes (problem_id, attempt_id, created, text) VALUES (?, ?, ?, ?)", (problem_id, attempt_id, _now(), text)
+            )
+        return self.note(cur.lastrowid)
+
+    def note(self, note_id: int) -> Note | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
+        return Note(**row) if row else None
+
+    def notes(self, problem_id: int) -> list[Note]:
+        """Oldest first, like attempts."""
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM notes WHERE problem_id = ? ORDER BY id", (problem_id,)).fetchall()
+        return [Note(**r) for r in rows]
+
+    def set_note_text(self, note_id: int, text: str) -> Note | None:
+        """The note keeps its date: it stays where it was in the timeline."""
+        with self._lock, self._db:
+            self._db.execute("UPDATE notes SET text = ? WHERE id = ?", (text, note_id))
+        return self.note(note_id)
+
+    def delete_note(self, note_id: int) -> None:
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM notes WHERE id = ?", (note_id,))
 
 
 def _attempt(row: sqlite3.Row) -> Attempt:
