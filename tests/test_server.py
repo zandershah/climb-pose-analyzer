@@ -357,3 +357,102 @@ def test_an_old_climber_file_reads_with_its_start_at_zero():
     d = summary(300.0).to_json()
     del d["start"]
     assert ClimberSummary.from_json(d).start == 0.0
+
+
+# The schema deployed at 5ff77b5, before problems had fields.
+_SCHEMA_5FF77B5 = (
+    "CREATE TABLE problems (id INTEGER PRIMARY KEY, name TEXT NOT NULL, created TEXT NOT NULL);"
+    "CREATE TABLE attempts (id INTEGER PRIMARY KEY, problem_id INTEGER NOT NULL REFERENCES problems(id), created TEXT NOT NULL,"
+    " filename TEXT NOT NULL, ext TEXT NOT NULL, status TEXT NOT NULL, reason TEXT, sent INTEGER NOT NULL DEFAULT 0,"
+    " trim_start REAL, trim_end REAL);"
+)
+
+
+def test_a_deployed_database_keeps_everything_and_gains_problem_fields(tmp_path):
+    import sqlite3
+
+    db = sqlite3.connect(tmp_path / "replay.db")
+    db.executescript(
+        _SCHEMA_5FF77B5 + "INSERT INTO problems VALUES (1, 'pink roof', '2026-12-14T10:00:00+00:00');"
+        "INSERT INTO problems VALUES (2, 'blue crimps', '2026-12-14T11:00:00+00:00');"
+        "INSERT INTO problems VALUES (3, 'empty', '2026-12-15T09:00:00+00:00');"
+        "INSERT INTO attempts VALUES (1, 1, '2026-12-14T10:05:00+00:00', 'IMG_1.mov', '.mov', 'done', NULL, 0, NULL, NULL);"
+        "INSERT INTO attempts VALUES (2, 1, '2026-12-14T10:09:00+00:00', 'IMG_2.mov', '.mov', 'done', NULL, 0, 4.0, 30.0);"
+        "INSERT INTO attempts VALUES (3, 2, '2026-12-14T11:05:00+00:00', 'IMG_3.mov', '.mov', 'done', NULL, 1, NULL, NULL);"
+        "INSERT INTO attempts VALUES (4, 2, '2026-12-14T11:09:00+00:00', 'IMG_4.mov', '.mov', 'failed', 'off the wall', 0, NULL, NULL);"
+    )
+    db.commit()
+    db.close()
+    store = Store(tmp_path)
+    assert [(p.id, p.status, p.grade, p.gym, p.wall) for p, _, _ in store.problems()] == [
+        (3, "project", None, None, None),
+        (1, "project", None, None, None),
+        (2, "sent", None, None, None),
+    ]
+    assert [(a.id, a.status, a.sent, a.trim_start) for a in store.attempts(1)] == [(1, DONE, False, None), (2, DONE, False, 4.0)]
+    assert [a.reason for a in store.attempts(2)] == [None, "off the wall"]
+    # Opening it again changes nothing: a problem set back to project stays a project.
+    store.update_problem(2, status="project")
+    store._db.close()
+    assert Store(tmp_path).problem(2).status == "project"
+
+
+class TestProblemFields:
+    def test_a_new_problem_is_a_project_with_no_fields(self, setup):
+        client, *_ = setup
+        p = client.post("/api/problems", json={"name": " pink roof "}).json()
+        assert (p["name"], p["status"], p["grade"], p["gym"], p["wall"], p["photo"]) == ("pink roof", "project", None, None, None, None)
+
+    def test_fields_change_one_at_a_time_and_empty_clears(self, setup):
+        client, *_ = setup
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        url = f"/api/problems/{p['id']}"
+        r = client.patch(url, json={"grade": " V6 ", "gym": "Gym A", "wall": "cave"})
+        assert (r.json()["grade"], r.json()["gym"], r.json()["wall"]) == ("V6", "Gym A", "cave")
+        r = client.patch(url, json={"status": "sent", "wall": ""})
+        assert (r.json()["name"], r.json()["grade"], r.json()["wall"], r.json()["status"]) == ("pink", "V6", None, "sent")
+        assert client.get(url).json()["status"] == "sent"
+        assert client.get("/api/gyms").json() == ["Gym A"]
+
+    @pytest.mark.parametrize("body", [{"name": " "}, {"name": None}, {"status": "done"}, {"status": None}, {"grade": "x" * 21}])
+    def test_bad_changes_are_refused(self, setup, body):
+        client, *_ = setup
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        assert client.patch(f"/api/problems/{p['id']}", json=body).status_code == 422
+        assert client.patch("/api/problems/99", json={"grade": "V1"}).status_code == 404
+
+    def test_projects_come_first_then_the_most_recent(self, setup):
+        client, *_ = setup
+        a = client.post("/api/problems", json={"name": "a"}).json()
+        b = client.post("/api/problems", json={"name": "b"}).json()
+        c = client.post("/api/problems", json={"name": "c"}).json()
+        client.patch(f"/api/problems/{c['id']}", json={"status": "sent"})
+        listed = client.get("/api/problems").json()
+        assert [p["name"] for p in listed] == ["b", "a", "c"]
+        assert listed[0]["attempts"] == 0 and listed[0]["last"] == b["created"]
+
+    def test_the_photo_is_a_small_copy_of_the_wall_picture(self, setup):
+        client, store, analyzer, worker = setup
+        analyzer.clips[b"clip-one"] = clip_of([climb()])
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        assert client.get(f"/api/problems/{p['id']}/photo").status_code == 404
+        # A wall picture as large as a phone's frame, put where the first clip's analysis puts it.
+        upload(client, worker, p["id"], b"clip-one")
+        cv2.imwrite(str(store.wall_path(p["id"]).with_suffix(".jpg")), np.full((2160, 3840, 3), 128, np.uint8))
+        photo = client.get("/api/problems").json()[0]["photo"]
+        r = client.get(photo)
+        assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+        img = cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR)
+        assert img.shape[1] == 192 and len(r.content) < 20_000
+        assert "max-age" in r.headers["cache-control"]
+
+
+def test_marking_an_attempt_sent_marks_its_problem_sent(setup):
+    client, store, analyzer, worker = setup
+    analyzer.clips[b"clip-one"] = clip_of([climb()])
+    p = client.post("/api/problems", json={"name": "pink"}).json()
+    a = upload(client, worker, p["id"], b"clip-one")
+    client.post(f"/api/attempts/{a['id']}/sent", json={"sent": True})
+    assert store.problem(p["id"]).status == "sent"
+    client.post(f"/api/attempts/{a['id']}/sent", json={"sent": False})
+    assert store.problem(p["id"]).status == "sent"
