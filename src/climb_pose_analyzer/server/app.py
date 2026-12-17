@@ -28,7 +28,7 @@ from ..replay.compare import Comparison
 from ..replay.sync import STEP, timeline
 from ..replay.video import frame_at
 from . import worker as w
-from .store import DONE, NEEDS_TAP, SENT, Attempt, ClimberSummary, Problem, Store
+from .store import DONE, NEEDS_TAP, SENT, Attempt, ClimberSummary, Note, Problem, Store
 
 VIDEO_SUFFIXES = {".mov", ".mp4", ".m4v", ".3gp", ".webm"}
 MAX_UPLOAD_BYTES = 2 * 1024**3
@@ -52,6 +52,15 @@ class ProblemChange(BaseModel):
     gym: str | None = Field(None, max_length=100)
     wall: str | None = Field(None, max_length=100)
     status: Literal["project", "sent"] | None = None
+
+
+class NewNote(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+    attempt_id: int | None = None
+
+
+class NoteChange(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
 
 
 class Tap(BaseModel):
@@ -96,6 +105,28 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
         if a is None:
             raise HTTPException(404, "no such attempt")
         return a
+
+    def note_or_404(note_id: int) -> Note:
+        n = store.note(note_id)
+        if n is None:
+            raise HTTPException(404, "no such note")
+        return n
+
+    def note_text(text: str) -> str:
+        text = text.strip()
+        if not text:
+            raise HTTPException(422, "the note is empty")
+        return text
+
+    def note_json(n: Note, nums: dict[int, int]) -> dict:
+        return {
+            "id": n.id,
+            "problem_id": n.problem_id,
+            "attempt_id": n.attempt_id,
+            "attempt_number": nums.get(n.attempt_id),
+            "created": n.created,
+            "text": n.text,
+        }
 
     def numbers(problem_id: int) -> dict[int, int]:
         return {a.id: i + 1 for i, a in enumerate(store.attempts(problem_id))}
@@ -196,7 +227,28 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
         return problem_json(p) | {
             "best": best.id if best else None,
             "attempts": [attempt_json(a, i + 1) for i, a in enumerate(attempts)],
+            "notes": [note_json(n, {a.id: i + 1 for i, a in enumerate(attempts)}) for n in store.notes(p.id)],
         }
+
+    @app.post("/api/problems/{problem_id}/notes", status_code=201)
+    def add_note(problem_id: int, body: NewNote) -> dict:
+        """A note about the problem, or about one of its attempts if attempt_id is given."""
+        p = problem_or_404(problem_id)
+        if body.attempt_id is not None:
+            a = store.attempt(body.attempt_id)
+            if a is None or a.problem_id != p.id:
+                raise HTTPException(422, "the attempt is not one of this problem's")
+        return note_json(store.add_note(p.id, note_text(body.text), body.attempt_id), numbers(p.id))
+
+    @app.patch("/api/notes/{note_id}")
+    def change_note(note_id: int, body: NoteChange) -> dict:
+        n = note_or_404(note_id)
+        return note_json(store.set_note_text(n.id, note_text(body.text)), numbers(n.problem_id))
+
+    @app.delete("/api/notes/{note_id}", status_code=204)
+    def delete_note(note_id: int) -> Response:
+        store.delete_note(note_or_404(note_id).id)
+        return Response(status_code=204)
 
     @app.post("/api/problems/{problem_id}/attempts", status_code=201)
     def add_attempt(
@@ -237,6 +289,7 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
         a = attempt_or_404(attempt_id)
         nums = numbers(a.problem_id)
         out = attempt_json(a, nums[a.id])
+        out["notes"] = [note_json(n, nums) for n in store.notes(a.problem_id) if n.attempt_id == a.id]
         if a.status in (NEEDS_TAP, DONE):
             clip = load_analysis(a)
             out["tap"] = {

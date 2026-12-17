@@ -54,6 +54,14 @@
   .facts button { padding: .4rem .8rem; }
   form.edit { display: grid; gap: .5rem; margin-bottom: 1rem; }
   form.edit label { display: grid; gap: .15rem; font-size: .9rem; }
+  textarea { font: inherit; padding: .6rem; border-radius: .6rem; border: 1px solid var(--line); width: 100%; min-height: 3.2rem; resize: vertical; }
+  form.note { display: flex; gap: .5rem; align-items: flex-end; margin-bottom: 1rem; }
+  form.note button { flex: none; }
+  h2.day { font-size: .9rem; color: var(--muted); font-weight: 600; margin: 1rem 0 0; padding-bottom: .25rem; border-bottom: 1px solid var(--line); }
+  .note-item { padding: .6rem 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .note-item p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .note-item form { display: grid; gap: .5rem; cursor: auto; }
+  .icon { display: inline-block; width: 1.4rem; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -110,6 +118,9 @@ function screen(title, back, ...kids) {
   main.replaceChildren(...kids.flat().filter(k => k != null && k !== false));
 }
 
+// A redraw moves the focused box, which closes the phone's keyboard.
+const typing = () => ["TEXTAREA", "INPUT"].includes(document.activeElement?.tagName);
+
 function poll(fn, ms = 3000) { clearTimeout(timer); timer = setTimeout(fn, ms); }
 
 // Checks every few seconds and redraws only when a status has changed and no upload is running,
@@ -117,7 +128,7 @@ function poll(fn, ms = 3000) { clearTimeout(timer); timer = setTimeout(fn, ms); 
 function watch(url, statuses, redraw) {
   poll(async () => {
     try {
-      if (!uploading && !trimPanel && !editing && statuses(await api(url)) !== statuses.current) return redraw();
+      if (!uploading && !trimPanel && !editing && !typing() && statuses(await api(url)) !== statuses.current) return redraw();
     } catch {}
     watch(url, statuses, redraw);
   });
@@ -160,6 +171,80 @@ async function home() {
   show();
   screen("Problems", null,
     h("form", { class: "row", onsubmit: add }, input, h("button", { style: "flex:0" }, "Add")), err, tabs, list);
+}
+
+// The note being written, kept across redraws like the upload bar, for one problem or attempt at a time.
+const noteInput = h("textarea", { maxlength: 5000, rows: 2 });
+let noteFor = null;
+
+function noteForm(problemId, attemptId, placeholder, redraw) {
+  const key = attemptId ? `a${attemptId}` : `p${problemId}`;
+  if (noteFor !== key) { noteInput.value = ""; noteFor = key; }
+  noteInput.placeholder = placeholder;
+  const err = h("p", { class: "error" });
+  const save = h("button", {}, "Save");
+  return [h("form", { class: "note", onsubmit: async e => {
+    e.preventDefault();
+    if (!noteInput.value.trim()) return;
+    save.disabled = true;
+    try {
+      await post(`/api/problems/${problemId}/notes`, { text: noteInput.value, attempt_id: attemptId });
+      noteInput.value = "";
+      noteInput.blur();
+      redraw();
+    } catch (x) { err.textContent = x.message; save.disabled = false; }
+  } }, noteInput, save), err];
+}
+
+const clock = iso => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+function noteItem(n, redraw, showAttempt = true) {
+  // Tap a note to change or delete it.
+  const item = h("div", { class: "note-item" });
+  const view = () => {
+    item.replaceChildren(h("span", { class: "icon" }, "✎"), h("p", { style: "display:inline" }, n.text),
+      h("div", { class: "muted" }, clock(n.created), showAttempt && n.attempt_number ? ` · about attempt ${n.attempt_number}` : ""));
+    item.onclick = edit;
+  };
+  const edit = () => {
+    editing = true;
+    item.onclick = null;
+    const box = h("textarea", { maxlength: 5000, rows: 3 });
+    box.value = n.text;
+    const err = h("p", { class: "error" });
+    const done = () => { editing = false; redraw(); };
+    const act = fn => async () => { try { await fn(); done(); } catch (x) { err.textContent = x.message; } };
+    item.replaceChildren(h("form", { onsubmit: e => { e.preventDefault(); act(() => api(`/api/notes/${n.id}`, patch({ text: box.value })))(); } },
+      box,
+      h("div", { class: "row", style: "margin:0" },
+        h("button", {}, "Save"),
+        h("button", { type: "button", class: "plain", onclick: act(() => { if (!confirm("Delete this note?")) throw new Error("Kept."); return fetch(`/api/notes/${n.id}`, { method: "DELETE" }); }) }, "Delete"),
+        h("button", { type: "button", class: "plain", onclick: () => { editing = false; view(); } }, "Cancel")),
+      err));
+    box.focus();
+  };
+  view();
+  return item;
+}
+
+function timeline(p) {
+  // Attempts and notes by date, newest first, so each session reads as one block.
+  const items = [...p.attempts.map(a => ({ kind: "a", at: a.created, v: a })), ...p.notes.map(n => ({ kind: "n", at: n.created, v: n }))]
+    .sort((x, y) => y.at.localeCompare(x.at) || (x.kind === y.kind ? y.v.id - x.v.id : x.kind === "n" ? -1 : 1));
+  if (!items.length) return h("p", { class: "muted" }, "No attempts yet. Film one, or add a clip from Photos.");
+  const out = [];
+  let last = null;
+  for (const it of items) {
+    const d = day(it.at);
+    if (d !== last) { out.push(h("h2", { class: "day" }, d)); last = d; }
+    if (it.kind === "n") { out.push(noteItem(it.v, () => problem(p.id))); continue; }
+    const a = it.v;
+    out.push(h("ul", { class: "list", style: "margin:0" }, h("li", {}, h("a", { href: `#/a/${a.id}` },
+      h("span", {}, h("span", { class: "icon" }, "▶"), `Attempt ${a.number} `, a.id === p.best ? h("span", { class: "badge best" }, "best") : null, " ",
+        a.sent ? h("span", { class: "badge sent" }, "sent") : null),
+      h("span", { class: "muted" }, a.status === "done" ? (a.end != null ? `ends at ${secs(a.end)}` : "ready") : STATUS[a.status])))));
+  }
+  return out;
 }
 
 function problemFacts(p, redraw) {
@@ -241,17 +326,18 @@ async function problem(id) {
     return input;
   };
   const film = picker(true), photos = picker(false);
+  // The newest finished attempt, against the best of the others: what the climber looks at after each go.
+  const done = p.attempts.filter(a => a.status === "done");
+  const latest = done.length > 1 ? done[done.length - 1] : null;
   screen(p.name, "#/", problemFacts(p, () => problem(id)),
+    latest ? h("p", {}, h("a", { class: "button plain", style: "display:block;text-decoration:none", href: `#/a/${latest.id}` },
+      `▶ Attempt ${latest.number} against the best`)) : null,
     h("div", { class: "row" },
       h("button", { onclick: () => film.click() }, "Film attempt"),
       h("button", { class: "plain", onclick: () => photos.click() }, "Add clip")),
     film, photos, trimFor === id ? trimPanel : null, bar, err,
-    p.attempts.length ? h("ul", { class: "list" }, p.attempts.slice().reverse().map(a =>
-      h("li", {}, h("a", { href: `#/a/${a.id}` },
-        h("span", {}, `Attempt ${a.number} `, a.id === p.best ? h("span", { class: "badge best" }, "best") : null, " ",
-          a.sent ? h("span", { class: "badge sent" }, "sent") : null),
-        h("span", { class: "muted" }, a.status === "done" ? (a.end != null ? `ends at ${secs(a.end)}` : "ready") : STATUS[a.status])))))
-      : h("p", { class: "muted" }, "No attempts yet. Film one, or add a clip from Photos."));
+    noteForm(id, null, "Write a note: beta, what failed…", () => problem(id)),
+    timeline(p));
   const statuses = d => d.attempts.map(a => a.status).join();
   statuses.current = statuses(p);
   watch(`/api/problems/${id}`, statuses, () => problem(id));
@@ -433,6 +519,7 @@ async function attempt(id, compareWith) {
   const q = compareWith ? `?compare_with=${compareWith}` : "";
   const a = await api(`/api/attempts/${id}${q}`);
   const back = `#/p/${a.problem_id}`;
+  editing = false;
   if (a.status === "needs_tap") return tapScreen(a, back);
   if (a.status === "queued" || a.status === "analyzing") {
     screen(`Attempt ${a.number}`, back,
@@ -464,6 +551,9 @@ async function attempt(id, compareWith) {
     h("label", { class: "row", style: "align-items:center" }, h("span", { style: "flex:0" }, sent), h("span", {}, "I sent it")),
     c ? null : h("p", { class: "muted" }, "The last seconds:"), c ? null : lastSeconds(a.id),
     dropDetails,
+    h("h2", { class: "day" }, "Notes about this attempt"),
+    a.notes.map(n => noteItem(n, () => attempt(id, compareWith), false)),
+    noteForm(a.problem_id, a.id, "What happened on this one?", () => attempt(id, compareWith)),
     h("p", {}, h("a", { href: "#", onclick: e => { e.preventDefault(); tapScreen(a, back); } }, "Wrong person? Choose again")));
   screen(`Attempt ${a.number}`, back, ...kids);
 }

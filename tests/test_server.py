@@ -456,3 +456,55 @@ def test_marking_an_attempt_sent_marks_its_problem_sent(setup):
     assert store.problem(p["id"]).status == "sent"
     client.post(f"/api/attempts/{a['id']}/sent", json={"sent": False})
     assert store.problem(p["id"]).status == "sent"
+
+
+class TestNotes:
+    def test_notes_about_the_problem_and_about_an_attempt(self, setup):
+        client, store, analyzer, worker = setup
+        analyzer.clips[b"clip-one"] = clip_of([climb()])
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        a = upload(client, worker, p["id"], b"clip-one")
+        url = f"/api/problems/{p['id']}/notes"
+        r = client.post(url, json={"text": "  Can't hold the sloper with feet cut.  "})
+        assert r.status_code == 201 and r.json()["text"] == "Can't hold the sloper with feet cut." and r.json()["attempt_id"] is None
+        r = client.post(url, json={"text": "Left heel on the volume", "attempt_id": a["id"]})
+        assert r.json()["attempt_number"] == 1
+        notes = client.get(f"/api/problems/{p['id']}").json()["notes"]
+        assert [n["text"] for n in notes] == ["Can't hold the sloper with feet cut.", "Left heel on the volume"]
+        assert [n["text"] for n in client.get(f"/api/attempts/{a['id']}").json()["notes"]] == ["Left heel on the volume"]
+
+    def test_a_note_is_edited_in_place_and_deleted(self, setup):
+        client, *_ = setup
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        n = client.post(f"/api/problems/{p['id']}/notes", json={"text": "heel"}).json()
+        r = client.patch(f"/api/notes/{n['id']}", json={"text": "left heel"})
+        assert r.json()["text"] == "left heel" and r.json()["created"] == n["created"]
+        assert client.delete(f"/api/notes/{n['id']}").status_code == 204
+        assert client.get(f"/api/problems/{p['id']}").json()["notes"] == []
+        assert client.delete(f"/api/notes/{n['id']}").status_code == 404
+
+    def test_bad_notes_are_refused(self, setup):
+        client, store, analyzer, worker = setup
+        analyzer.clips[b"clip-one"] = clip_of([climb()])
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        q = client.post("/api/problems", json={"name": "blue"}).json()
+        other = upload(client, worker, q["id"], b"clip-one")
+        url = f"/api/problems/{p['id']}/notes"
+        assert client.post(url, json={"text": "   "}).status_code == 422
+        assert client.post(url, json={"text": "x" * 5001}).status_code == 422
+        assert client.post(url, json={"text": "hi", "attempt_id": other["id"]}).status_code == 422
+        assert client.post("/api/problems/99/notes", json={"text": "hi"}).status_code == 404
+        n = client.post(url, json={"text": "hi"}).json()
+        assert client.patch(f"/api/notes/{n['id']}", json={"text": " "}).status_code == 422
+
+
+def test_a_database_from_before_notes_gains_the_table(tmp_path):
+    import sqlite3
+
+    db = sqlite3.connect(tmp_path / "replay.db")
+    db.executescript(_SCHEMA_5FF77B5 + "INSERT INTO problems VALUES (1, 'pink', '2026-12-14T10:00:00+00:00');")
+    db.commit()
+    db.close()
+    store = Store(tmp_path)
+    assert store.notes(1) == []
+    assert store.add_note(1, "heel").text == "heel"
