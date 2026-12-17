@@ -43,6 +43,17 @@
   .drop.this { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: .3rem; }
   .strip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; }
   .strip img { width: 100%; display: block; }
+  .tabs { display: flex; gap: .25rem; margin-bottom: .5rem; }
+  .tabs button { flex: 1; padding: .4rem; background: transparent; color: var(--accent); }
+  .tabs button.on { background: var(--accent); color: white; }
+  ul.problems a { justify-content: flex-start; align-items: center; }
+  .thumb { width: 3.5rem; height: 3.5rem; flex: none; border-radius: .4rem; object-fit: cover; background: #8882; }
+  .grow { flex: 1; min-width: 0; }
+  .facts { display: flex; align-items: center; gap: .5rem; margin-bottom: 1rem; }
+  .facts .muted { flex: 1; }
+  .facts button { padding: .4rem .8rem; }
+  form.edit { display: grid; gap: .5rem; margin-bottom: 1rem; }
+  form.edit label { display: grid; gap: .15rem; font-size: .9rem; }
 </style>
 </head>
 <body>
@@ -63,6 +74,8 @@ const uploadErr = h("p", { class: "error" });
 let uploadFor = null;
 // A clip waiting to be trimmed before upload: kept across redraws like the upload bar.
 let trimPanel = null, trimFor = null;
+// The open edit form of a problem, if any: a redraw would lose what is typed in it.
+let editing = false;
 const TRIM_OVER_S = 25;
 
 function h(tag, attrs = {}, ...kids) {
@@ -85,6 +98,7 @@ async function api(path, options = {}) {
   }
   return r.json();
 }
+const patch = body => ({ method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 const secs = t => t == null ? "" : `${t.toFixed(1)} s`;
 
@@ -103,14 +117,20 @@ function poll(fn, ms = 3000) { clearTimeout(timer); timer = setTimeout(fn, ms); 
 function watch(url, statuses, redraw) {
   poll(async () => {
     try {
-      if (!uploading && !trimPanel && statuses(await api(url)) !== statuses.current) return redraw();
+      if (!uploading && !trimPanel && !editing && statuses(await api(url)) !== statuses.current) return redraw();
     } catch {}
     watch(url, statuses, redraw);
   });
 }
 
+const day = iso => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+const where = p => [p.gym, p.wall].filter(Boolean).join(" · ");
+const FILTERS = { project: "Projects", sent: "Sent", all: "All" };
+
 async function home() {
   const problems = await api("/api/problems");
+  let filter = localStorage.getItem("filter") || "project";
+  if (!(filter in FILTERS)) filter = "project";
   const input = h("input", { type: "text", placeholder: "New problem, e.g. pink V4 by the door", maxlength: 100 });
   const err = h("p", { class: "error" });
   async function add(e) {
@@ -119,12 +139,66 @@ async function home() {
     try { const p = await post("/api/problems", { name: input.value }); location.hash = `#/p/${p.id}`; }
     catch (x) { err.textContent = x.message; }
   }
-  screen("Ghost replay", null,
-    h("form", { class: "row", onsubmit: add }, input, h("button", { style: "flex:0" }, "Add")), err,
-    problems.length ? h("ul", { class: "list" }, problems.map(p =>
-      h("li", {}, h("a", { href: `#/p/${p.id}` }, h("span", {}, p.name, " ", p.sent ? h("span", { class: "badge sent" }, "sent") : null),
-        h("span", { class: "muted" }, `${p.attempts} attempt${p.attempts === 1 ? "" : "s"}`)))))
-      : h("p", { class: "muted" }, "No problems yet. Add the one you are trying."));
+  const list = h("div", {});
+  const tabs = h("div", { class: "tabs" });
+  function show() {
+    tabs.replaceChildren(...Object.entries(FILTERS).map(([k, label]) =>
+      h("button", { class: k === filter ? "on" : "", onclick: () => { filter = k; localStorage.setItem("filter", k); show(); } }, label)));
+    const shown = problems.filter(p => filter === "all" || p.status === filter);
+    list.replaceChildren(shown.length ? h("ul", { class: "list problems" }, shown.map(p =>
+      h("li", {}, h("a", { href: `#/p/${p.id}` },
+        // Only the small photo: the list never loads a clip.
+        p.photo ? h("img", { class: "thumb", src: p.photo, loading: "lazy", alt: "" }) : h("div", { class: "thumb" }),
+        h("div", { class: "grow" },
+          h("div", {}, p.name, p.grade ? ` · ${p.grade}` : ""),
+          where(p) ? h("div", { class: "muted" }, where(p)) : null,
+          h("div", { class: "muted" },
+            p.status === "sent" ? h("span", { class: "badge sent" }, "sent") : "project",
+            ` · ${p.attempts} attempt${p.attempts === 1 ? "" : "s"} · ${day(p.last)}`))))))
+      : h("p", { class: "muted" }, problems.length ? `No ${FILTERS[filter].toLowerCase()} problems.` : "No problems yet. Add the one you are trying."));
+  }
+  show();
+  screen("Problems", null,
+    h("form", { class: "row", onsubmit: add }, input, h("button", { style: "flex:0" }, "Add")), err, tabs, list);
+}
+
+function problemFacts(p, redraw) {
+  // The grade, gym and wall under the title, with buttons to edit them and to mark the problem sent.
+  const err = h("p", { class: "error" });
+  const facts = [p.grade, where(p)].filter(Boolean).join(" · ");
+  const sent = p.status === "sent";
+  const toggle = h("button", { class: sent ? "" : "plain", onclick: async () => {
+    try { await api(`/api/problems/${p.id}`, patch({ status: sent ? "project" : "sent" })); redraw(); }
+    catch (x) { err.textContent = x.message; } } }, sent ? "Sent ✓" : "Mark sent");
+  const box = h("div", {});
+  const edit = h("button", { class: "plain", onclick: () => openEdit() }, "Edit");
+  async function openEdit() {
+    editing = true;
+    const field = (label, key, attrs = {}) => {
+      const input = h("input", { type: "text", value: p[key] || "", ...attrs });
+      return [input, h("label", {}, label, input)];
+    };
+    const [name, nameL] = field("Name", "name", { maxlength: 100, required: true });
+    const [grade, gradeL] = field("Grade", "grade", { maxlength: 20, placeholder: "V6" });
+    const [gym, gymL] = field("Gym", "gym", { maxlength: 100, list: "gyms" });
+    const [wall, wallL] = field("Wall", "wall", { maxlength: 100, placeholder: "cave, slab, 45°" });
+    const gyms = h("datalist", { id: "gyms" });
+    api("/api/gyms").then(g => gyms.replaceChildren(...g.map(n => h("option", { value: n })))).catch(() => {});
+    const close = () => { editing = false; box.replaceChildren(); };
+    box.replaceChildren(h("form", { class: "edit", onsubmit: async e => {
+      e.preventDefault();
+      try {
+        await api(`/api/problems/${p.id}`, patch({ name: name.value, grade: grade.value, gym: gym.value, wall: wall.value }));
+        editing = false; redraw();
+      } catch (x) { err.textContent = x.message; }
+    } }, nameL, gradeL, gymL, gyms, wallL,
+      h("div", { class: "row" }, h("button", {}, "Save"), h("button", { type: "button", class: "plain", onclick: close }, "Cancel"))));
+  }
+  return [
+    h("div", { class: "facts" },
+      h("span", { class: "muted" }, facts || h("a", { href: "#", onclick: e => { e.preventDefault(); openEdit(); } }, "Add the grade, gym and wall")),
+      edit, toggle),
+    box, err];
 }
 
 function upload(problemId, file, bar, err, done, trim) {
@@ -163,7 +237,7 @@ async function problem(id) {
     return input;
   };
   const film = picker(true), photos = picker(false);
-  screen(p.name, "#/",
+  screen(p.name, "#/", problemFacts(p, () => problem(id)),
     h("div", { class: "row" },
       h("button", { onclick: () => film.click() }, "Film attempt"),
       h("button", { class: "plain", onclick: () => photos.click() }, "Add clip")),
@@ -393,6 +467,7 @@ async function attempt(id, compareWith) {
 async function route() {
   clearTimeout(timer);
   closeTrim();
+  editing = false;
   const [, kind, id] = location.hash.split("/");
   try {
     if (kind === "p") await problem(+id);

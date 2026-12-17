@@ -19,6 +19,8 @@ import cv2
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from ..replay.analyze import ClipAnalysis
@@ -26,7 +28,7 @@ from ..replay.compare import Comparison
 from ..replay.sync import STEP, timeline
 from ..replay.video import frame_at
 from . import worker as w
-from .store import DONE, NEEDS_TAP, Attempt, ClimberSummary, Store
+from .store import DONE, NEEDS_TAP, SENT, Attempt, ClimberSummary, Problem, Store
 
 VIDEO_SUFFIXES = {".mov", ".mp4", ".m4v", ".3gp", ".webm"}
 MAX_UPLOAD_BYTES = 2 * 1024**3
@@ -34,10 +36,22 @@ _CHUNK = 1024 * 1024
 # Opening a clip and decoding a frame takes about a second and a few hundred MB, so a strip of
 # thumbnails requested all at once must not decode them all at once.
 _decoding = threading.BoundedSemaphore(2)
+# The problem list's photos: small, because the phone is often on mobile data.
+THUMB_WIDTH = 192
 
 
 class NewProblem(BaseModel):
     name: str = Field(min_length=1, max_length=100)
+
+
+class ProblemChange(BaseModel):
+    """Only the fields sent are changed. An empty grade, gym or wall clears it."""
+
+    name: str | None = Field(None, min_length=1, max_length=100)
+    grade: str | None = Field(None, max_length=20)
+    gym: str | None = Field(None, max_length=100)
+    wall: str | None = Field(None, max_length=100)
+    status: Literal["project", "sent"] | None = None
 
 
 class Tap(BaseModel):
@@ -71,7 +85,7 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
             return JSONResponse({"detail": "not logged in"}, status_code=401)
         return await call_next(request)
 
-    def problem_or_404(problem_id: int):
+    def problem_or_404(problem_id: int) -> Problem:
         p = store.problem(problem_id)
         if p is None:
             raise HTTPException(404, "no such problem")
@@ -105,31 +119,79 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
     def index() -> str:
         return resources.files(__package__).joinpath("static/index.html").read_text()
 
+    def problem_json(p: Problem) -> dict:
+        wall = store.wall_path(p.id).with_suffix(".jpg")
+        # The photo's address changes when the wall picture does, so the phone can keep it.
+        photo = f"/api/problems/{p.id}/photo?v={wall.stat().st_mtime_ns}" if wall.exists() else None
+        return {
+            "id": p.id,
+            "name": p.name,
+            "created": p.created,
+            "grade": p.grade,
+            "gym": p.gym,
+            "wall": p.wall,
+            "status": p.status,
+            "photo": photo,
+        }
+
     @app.get("/api/problems")
     def list_problems() -> list[dict]:
-        out = []
-        for p in store.problems():
-            attempts = store.attempts(p.id)
-            out.append({"id": p.id, "name": p.name, "created": p.created, "attempts": len(attempts), "sent": any(a.sent for a in attempts)})
-        return out
+        return [problem_json(p) | {"attempts": n, "last": last} for p, n, last in store.problems()]
+
+    @app.get("/api/gyms")
+    def list_gyms() -> list[str]:
+        return store.gyms()
 
     @app.post("/api/problems", status_code=201)
     def add_problem(body: NewProblem) -> dict:
         name = body.name.strip()
         if not name:
             raise HTTPException(422, "the name is empty")
-        p = store.add_problem(name)
-        return {"id": p.id, "name": p.name, "created": p.created}
+        return problem_json(store.add_problem(name))
+
+    @app.patch("/api/problems/{problem_id}")
+    def change_problem(problem_id: int, body: ProblemChange) -> dict:
+        problem_or_404(problem_id)
+        fields = body.model_dump(exclude_unset=True)
+        if "name" in fields:
+            fields["name"] = (fields["name"] or "").strip()
+            if not fields["name"]:
+                raise HTTPException(422, "the name is empty")
+        if fields.get("status", "") is None:
+            raise HTTPException(422, "the status must be project or sent")
+        for k in ("grade", "gym", "wall"):
+            if k in fields:
+                fields[k] = (fields[k] or "").strip() or None
+        return problem_json(store.update_problem(problem_id, **fields))
+
+    @app.get("/api/problems/{problem_id}/photo")
+    def photo(problem_id: int) -> Response:
+        """A small copy of the wall picture, made once and kept next to it."""
+        problem_or_404(problem_id)
+        wall = store.wall_path(problem_id).with_suffix(".jpg")
+        thumb = store.problem_dir(problem_id) / "thumb.jpg"
+        try:
+            if not thumb.exists() or thumb.stat().st_mtime_ns < wall.stat().st_mtime_ns:
+                img = cv2.imread(str(wall))
+                if img is None:
+                    raise FileNotFoundError(wall)
+                if img.shape[1] > THUMB_WIDTH:
+                    size = (THUMB_WIDTH, round(img.shape[0] * THUMB_WIDTH / img.shape[1]))
+                    img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
+                ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                tmp = thumb.with_name(f"thumb.{threading.get_ident()}.tmp")  # two requests may make it at once
+                tmp.write_bytes(jpg.tobytes())
+                tmp.replace(thumb)
+        except FileNotFoundError:
+            raise HTTPException(404, "the problem has no photo yet") from None
+        return FileResponse(thumb, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=2592000"})
 
     @app.get("/api/problems/{problem_id}")
     def get_problem(problem_id: int) -> dict:
         p = problem_or_404(problem_id)
         attempts = store.attempts(p.id)
         best = w.best_attempt(store, p.id)
-        return {
-            "id": p.id,
-            "name": p.name,
-            "created": p.created,
+        return problem_json(p) | {
             "best": best.id if best else None,
             "attempts": [attempt_json(a, i + 1) for i, a in enumerate(attempts)],
         }
@@ -219,8 +281,11 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
 
     @app.post("/api/attempts/{attempt_id}/sent")
     def mark_sent(attempt_id: int, body: Sent) -> dict:
+        """A send also marks its problem sent. Taking the mark off leaves the problem as it is."""
         a = attempt_or_404(attempt_id)
         store.set_sent(a.id, body.sent)
+        if body.sent:
+            store.update_problem(a.problem_id, status=SENT)
         return attempt_json(store.attempt(a.id), numbers(a.problem_id)[a.id])
 
     @app.get("/api/attempts/{attempt_id}/frame")

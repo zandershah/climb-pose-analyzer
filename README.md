@@ -85,8 +85,9 @@ devbox and not in CI. Analyses are cached in `output/replay/`; `--fresh` redoes 
 
 ## Ghost replay server
 
-`climb-replay-server` serves the phone page: pick or add a problem, film an attempt or add a clip
-from Photos, and see where it split from the best attempt so far.
+`climb-replay-server` serves the phone page: a list of the problems being tried, and for each
+one its attempts. Film an attempt or add a clip from Photos, and see where it split from the
+best attempt so far.
 
 ```
 uv run climb-replay-server --no-login        # on your own machine, at http://127.0.0.1:8000
@@ -99,7 +100,10 @@ uv run climb-replay-server --no-login        # on your own machine, at http://12
   the 40 s around the climb took 131 s instead of 250 s and found the same drop.
 - **"Which one is you?"** When someone else is in the picture, the page asks the climber to tap
   themselves on one frame. Alone in the picture, the climber is followed without asking.
-- **The wall picture** of a problem is the first frame of its first clip.
+- **The wall picture** of a problem is the first frame of its first clip. A 192-pixel copy of
+  it is the problem's photo in the list, so the list loads no clips.
+- **A problem** has a name, grade, gym, wall and status (project or sent). The list shows
+  projects first. Marking an attempt as a send also marks its problem sent.
 - **The result** plays both attempts side by side in step: they are pinned together where
   both hands arrive on a shared hold and where the split foot goes on, and the faster one waits
   at each of these. It opens paused where the first of the two feet leaves. "Before each drop"

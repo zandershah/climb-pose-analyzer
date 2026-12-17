@@ -28,7 +28,11 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS problems (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
-    created TEXT NOT NULL
+    created TEXT NOT NULL,
+    grade TEXT,
+    gym TEXT,
+    wall TEXT,
+    status TEXT NOT NULL DEFAULT 'project'
 );
 CREATE TABLE IF NOT EXISTS attempts (
     id INTEGER PRIMARY KEY,
@@ -44,7 +48,12 @@ CREATE TABLE IF NOT EXISTS attempts (
 );
 """
 # Columns added after the first version, for databases made before them.
-_ADDED_COLUMNS = {"attempts": [("trim_start", "REAL"), ("trim_end", "REAL")]}
+_ADDED_COLUMNS = {
+    "attempts": [("trim_start", "REAL"), ("trim_end", "REAL")],
+    "problems": [("grade", "TEXT"), ("gym", "TEXT"), ("wall", "TEXT"), ("status", "TEXT NOT NULL DEFAULT 'project'")],
+}
+PROJECT, SENT = "project", "sent"
+PROBLEM_FIELDS = ("name", "grade", "gym", "wall", "status")
 
 
 def _now() -> str:
@@ -56,6 +65,10 @@ class Problem:
     id: int
     name: str
     created: str
+    grade: str | None = None
+    gym: str | None = None
+    wall: str | None = None  # the part of the gym, such as "cave" or "slab"
+    status: str = PROJECT
 
 
 @dataclass
@@ -121,11 +134,16 @@ class Store:
         self._db = sqlite3.connect(root / "replay.db", check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
+        added = set()
         for table, columns in _ADDED_COLUMNS.items():
             have = {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}
             for name, kind in columns:
                 if name not in have:
                     self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+                    added.add((table, name))
+        if ("problems", "status") in added:
+            # Problems from before the status: one with an attempt marked as a send was sent.
+            self._db.execute(f"UPDATE problems SET status = '{SENT}' WHERE id IN (SELECT problem_id FROM attempts WHERE sent = 1)")
         self._db.commit()
 
     # Files
@@ -171,14 +189,39 @@ class Store:
             row = self._db.execute("SELECT * FROM problems WHERE id = ?", (problem_id,)).fetchone()
         return Problem(**row) if row else None
 
-    def problems(self) -> list[Problem]:
-        """Most recently used first: by the newest attempt, or by creation for a problem with none."""
+    def problems(self) -> list[tuple[Problem, int, str]]:
+        """Each problem with its number of attempts and when it was last used (its newest attempt,
+        or its creation). Projects first, then sent problems; most recently used first in each."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT p.* FROM problems p LEFT JOIN attempts a ON a.problem_id = p.id "
-                "GROUP BY p.id ORDER BY MAX(COALESCE(a.created, p.created)) DESC, p.id DESC"
+                "SELECT p.*, COUNT(a.id) AS n, MAX(COALESCE(a.created, p.created)) AS last "
+                "FROM problems p LEFT JOIN attempts a ON a.problem_id = p.id "
+                f"GROUP BY p.id ORDER BY p.status = '{SENT}', last DESC, p.id DESC"
             ).fetchall()
-        return [Problem(**r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            n, last = d.pop("n"), d.pop("last")
+            out.append((Problem(**d), n, last))
+        return out
+
+    def update_problem(self, problem_id: int, **fields: str | None) -> Problem | None:
+        """Sets the given fields; an empty grade, gym or wall is stored as unknown."""
+        unknown = set(fields) - set(PROBLEM_FIELDS)
+        if unknown:
+            raise ValueError(f"no such field: {', '.join(sorted(unknown))}")
+        if not fields:
+            return self.problem(problem_id)
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        with self._lock, self._db:
+            self._db.execute(f"UPDATE problems SET {cols} WHERE id = ?", (*fields.values(), problem_id))
+        return self.problem(problem_id)
+
+    def gyms(self) -> list[str]:
+        """The gyms named so far, to offer when naming the next one."""
+        with self._lock:
+            rows = self._db.execute("SELECT DISTINCT gym FROM problems WHERE gym IS NOT NULL ORDER BY gym").fetchall()
+        return [r["gym"] for r in rows]
 
     def add_attempt(
         self, problem_id: int, filename: str, ext: str, trim_start: float | None = None, trim_end: float | None = None
