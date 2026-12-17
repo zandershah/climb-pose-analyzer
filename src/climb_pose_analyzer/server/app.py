@@ -179,6 +179,8 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
                     size = (THUMB_WIDTH, round(img.shape[0] * THUMB_WIDTH / img.shape[1]))
                     img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
                 ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                if not ok:
+                    raise HTTPException(500, "could not make the photo")
                 tmp = thumb.with_name(f"thumb.{threading.get_ident()}.tmp")  # two requests may make it at once
                 tmp.write_bytes(jpg.tobytes())
                 tmp.replace(thumb)

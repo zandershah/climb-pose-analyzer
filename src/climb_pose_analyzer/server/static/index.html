@@ -223,6 +223,7 @@ function upload(problemId, file, bar, err, done, trim) {
 
 async function problem(id) {
   const p = await api(`/api/problems/${id}`);
+  editing = false;  // a redraw removes any open Edit form
   const bar = uploadBar, err = uploadErr;
   if (uploadFor !== id) err.textContent = "";
   bar.hidden = !(uploading && uploadFor === id);
@@ -232,7 +233,10 @@ async function problem(id) {
         // Cleared at once, so picking the same clip again (after Cancel) fires another change.
         const f = input.files[0];
         input.value = "";
-        if (f) offerTrim(id, f, trim => upload(id, f, bar, err, () => { if (location.hash === `#/p/${id}`) problem(id); }, trim));
+        if (f) offerTrim(id, f, trim => upload(id, f, bar, err, () => {
+          // Not while editing, so typed text is kept; the check every few seconds shows the clip after Save.
+          if (location.hash === `#/p/${id}` && !editing) problem(id);
+        }, trim));
       } });
     return input;
   };
