@@ -559,3 +559,21 @@ def test_a_database_from_pr11_gains_the_next_time_flag(tmp_path):
     store = Store(tmp_path)
     assert [(n.text, n.next_time) for n in store.notes(1)] == [("heel", False)]
     assert store.set_next_time(1, True).next_time
+
+
+def test_each_attempt_says_how_high_its_hands_got(setup):
+    client, store, analyzer, worker = setup
+    analyzer.clips[b"clip-one"] = clip_of([climb()])
+    p = client.post("/api/problems", json={"name": "pink"}).json()
+    a = upload(client, worker, p["id"], b"clip-one")
+    store.save_climber(a["id"], summary(hand_y=240.0))
+    cv2.imwrite(str(store.wall_path(p["id"]).with_suffix(".jpg")), np.zeros((960, 540, 3), np.uint8))
+    assert client.get(f"/api/problems/{p['id']}").json()["attempts"][0]["high"] == pytest.approx(0.75)
+    store.wall_path(p["id"]).with_suffix(".jpg").unlink()
+    assert client.get(f"/api/problems/{p['id']}").json()["attempts"][0]["high"] is None
+
+
+def test_no_hand_hold_means_no_height():
+    s = summary(300.0)
+    s.rests = [Rest("LF", 1.0, 2.0, np.array([100.0, 500.0]), 0.9)]
+    assert w.highest_hand(s) is None
