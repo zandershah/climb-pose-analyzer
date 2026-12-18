@@ -57,10 +57,14 @@ class ProblemChange(BaseModel):
 class NewNote(BaseModel):
     text: str = Field(min_length=1, max_length=5000)
     attempt_id: int | None = None
+    next_time: bool = False
 
 
 class NoteChange(BaseModel):
-    text: str = Field(min_length=1, max_length=5000)
+    """Only the fields sent are changed."""
+
+    text: str | None = Field(None, min_length=1, max_length=5000)
+    next_time: bool | None = None
 
 
 class Tap(BaseModel):
@@ -126,6 +130,7 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
             "attempt_number": nums.get(n.attempt_id),
             "created": n.created,
             "text": n.text,
+            "next_time": n.next_time,
         }
 
     def numbers(problem_id: int) -> dict[int, int]:
@@ -239,12 +244,19 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
             a = store.attempt(body.attempt_id)
             if a is None or a.problem_id != p.id:
                 raise HTTPException(422, "the attempt is not one of this problem's")
-        return note_json(store.add_note(p.id, note_text(body.text), body.attempt_id), numbers(p.id))
+        return note_json(store.add_note(p.id, note_text(body.text), body.attempt_id, body.next_time), numbers(p.id))
 
     @app.patch("/api/notes/{note_id}")
     def change_note(note_id: int, body: NoteChange) -> dict:
         n = note_or_404(note_id)
-        return note_json(store.set_note_text(n.id, note_text(body.text)), numbers(n.problem_id))
+        fields = body.model_dump(exclude_unset=True)
+        if "text" in fields:
+            store.set_note_text(n.id, note_text(fields["text"] or ""))
+        if "next_time" in fields:
+            if fields["next_time"] is None:
+                raise HTTPException(422, "next_time must be true or false")
+            store.set_next_time(n.id, fields["next_time"])
+        return note_json(store.note(n.id), numbers(n.problem_id))
 
     @app.delete("/api/notes/{note_id}", status_code=204)
     def delete_note(note_id: int) -> Response:
