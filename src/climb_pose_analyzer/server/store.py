@@ -5,6 +5,7 @@ Layout under the data directory:
     replay.db
     problems/<id>/wall.jpg, wall.npz     the problem's wall picture, from its first attempt
     attempts/<id>/clip.<ext>             the uploaded clip, kept as sent
+    attempts/<id>/play.mp4               a light copy of the clip for the phone (light.py)
     attempts/<id>/analysis.npz           poses and wall placement (the slow step)
     attempts/<id>/climber.json           the followed climber's rests, drops and end
 
@@ -184,6 +185,10 @@ class Store:
     def clip_path(self, a: Attempt) -> Path:
         return self.attempt_dir(a.id) / f"clip{a.ext}"
 
+    def light_path(self, attempt_id: int) -> Path:
+        """The clip's light copy for playback (see light.py), if it has been made."""
+        return self.attempt_dir(attempt_id) / "play.mp4"
+
     def analysis_path(self, attempt_id: int) -> Path:
         return self.attempt_dir(attempt_id) / "analysis.npz"
 
@@ -266,6 +271,11 @@ class Store:
         """Oldest first, so the list numbers attempts in the order they were added."""
         with self._lock:
             rows = self._db.execute("SELECT * FROM attempts WHERE problem_id = ? ORDER BY id", (problem_id,)).fetchall()
+        return [_attempt(r) for r in rows]
+
+    def all_attempts(self) -> list[Attempt]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM attempts ORDER BY id").fetchall()
         return [_attempt(r) for r in rows]
 
     def attempts_with_status(self, *statuses: str) -> list[Attempt]:
