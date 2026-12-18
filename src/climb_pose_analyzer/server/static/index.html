@@ -469,6 +469,25 @@ function offerTrim(id, file, send) {
   }, { once: true });
 }
 
+const light = src => src.includes("light=1");
+
+// While a clip on screen still plays as filmed, asks every few seconds whether its light copy is
+// ready, and redraws with it when nothing is playing or being typed.
+function awaitLight(clips, redraw) {
+  const waiting = clips.filter(c => !light(c.clip));
+  if (!waiting.length) return;
+  poll(async () => {
+    try {
+      const now = await Promise.all(waiting.map(c => api(`/api/attempts/${c.id}/play`)));
+      const busy = editing || typing() || [...document.querySelectorAll("video")].some(v => !v.paused);
+      if (now.some(p => light(p.clip))) {
+        if (!busy) return redraw();
+      }
+    } catch {}
+    awaitLight(clips, redraw);
+  }, 5000);
+}
+
 function lastSeconds(a) {
   const v = h("video", { src: a.clip, controls: true, playsinline: true, muted: true, preload: "metadata" });
   v.addEventListener("loadedmetadata", () => { v.currentTime = Math.max(0, v.duration - 5); v.play().catch(() => {}); }, { once: true });
@@ -520,7 +539,8 @@ function player(a, c) {
   // Both clips follow one timeline from the server: between pinned moments both play, and the
   // one that gets to the next pinned moment first waits there for the other.
   const p = c.player;
-  const video = src => h("video", { src, playsinline: true, muted: true, preload: "auto" });
+  // The clip as filmed can be 50 MB: only the light copy is loaded ahead.
+  const video = src => h("video", { src, playsinline: true, muted: true, preload: light(src) ? "auto" : "metadata" });
   const vr = video(c.reference.clip), va = video(a.clip);
   const slider = h("input", { type: "range", min: 0, max: p.length, step: p.step, "aria-label": "Position in both attempts" });
   const label = h("span", { class: "muted" });
@@ -641,6 +661,8 @@ async function attempt(id, compareWith) {
     attemptNotes(a, () => attempt(id, compareWith)),
     h("p", {}, h("a", { href: "#", onclick: e => { e.preventDefault(); tapScreen(a, back); } }, "Wrong person? Choose again")));
   screen(`Attempt ${a.number}`, back, ...kids);
+  // A new attempt's copy is made after its analysis, so the result often opens before it is ready.
+  awaitLight(c ? [a, c.reference] : [a], () => attempt(id, compareWith));
 }
 
 async function route() {

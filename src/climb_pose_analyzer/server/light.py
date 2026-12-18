@@ -52,6 +52,9 @@ def ffmpeg_copier(ffmpeg: str) -> MakeCopy:
             "-threads", "1", "-i", str(src),
             "-map", "0:v:0", "-an", "-filter_threads", "1", "-vf", _SCALE,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p",
+            # Each frame keeps its time from the clip: without this, frames are moved onto an even
+            # grid, up to a frame late, and the side-by-side player would be out of step.
+            "-enc_time_base", "demux",
             "-movflags", "+faststart", "-threads", "1",
             str(part),
         ]  # fmt: skip

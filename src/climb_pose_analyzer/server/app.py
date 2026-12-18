@@ -361,7 +361,6 @@ def create_app(
         out["comparison"] = comparison_json(c, ref, nums[ref.id], rs.end)
         if out["comparison"] is not None:
             out["comparison"]["reference"]["clip"] = clip_url(ref)
-        if out["comparison"] is not None:
             out["comparison"]["player"] = player_json(c, rs, s)
         return out
 
@@ -405,6 +404,12 @@ def create_app(
         # A finished clip's frames never change, so the phone can keep them.
         headers = {"X-Frame-Time": f"{clip.times[i]:.3f}", "Cache-Control": "private, max-age=86400"}
         return Response(jpg.tobytes(), media_type="image/jpeg", headers=headers)
+
+    @app.get("/api/attempts/{attempt_id}/play")
+    def play_url(attempt_id: int) -> dict:
+        """Where to play the clip from, which changes when its light copy is made. A few bytes, so
+        the page can ask while it waits for the copy."""
+        return {"clip": clip_url(attempt_or_404(attempt_id))}
 
     @app.get("/api/attempts/{attempt_id}/clip")
     def clip_file(attempt_id: int, light: bool = False) -> FileResponse:

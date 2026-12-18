@@ -121,16 +121,38 @@ def write_video(path: Path, seconds: float = 2.0, fps: int = 30, size: tuple[int
     out.release()
 
 
+def frame_times(ffmpeg: str, path: Path) -> list[float]:
+    import subprocess
+
+    ffprobe = str(Path(ffmpeg).with_name("ffprobe"))
+    out = subprocess.run(
+        [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "frame=pts_time", "-of", "csv=p=0", str(path)],
+        check=True, capture_output=True, text=True,
+    ).stdout  # fmt: skip
+    return [float(line.strip(",")) for line in out.split()]
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not on PATH")
-def test_ffmpeg_makes_a_copy_with_the_same_timing(tmp_path):
-    src, dst = tmp_path / "clip.mp4", tmp_path / "play.mp4"
-    write_video(src, size=(1600, 900))
-    ffmpeg_copier(shutil.which("ffmpeg"))(src, dst)
+def test_ffmpeg_makes_a_small_copy_with_each_frame_at_its_own_time(tmp_path):
+    import subprocess
+
+    ffmpeg = shutil.which("ffmpeg")
+    # Like some phone clips: frames at uneven times (the second one about 1 ms in), which an encoder
+    # left to itself moves onto an even 30 fps grid.
+    raw, src, dst = tmp_path / "raw.mp4", tmp_path / "clip.mp4", tmp_path / "play.mp4"
+    write_video(raw, size=(1600, 900))
+    subprocess.run(
+        [ffmpeg, "-loglevel", "error", "-i", str(raw), "-vf", "setpts='if(eq(N,0),0,(N-0.75)/30/TB)'",
+         "-fps_mode", "passthrough", "-c:v", "libx264", "-video_track_timescale", "1200", str(src)],
+        check=True,
+    )  # fmt: skip
+    ffmpeg_copier(ffmpeg)(src, dst)
     v = cv2.VideoCapture(str(dst))
-    w, h = v.get(cv2.CAP_PROP_FRAME_WIDTH), v.get(cv2.CAP_PROP_FRAME_HEIGHT)
-    frames, fps = v.get(cv2.CAP_PROP_FRAME_COUNT), v.get(cv2.CAP_PROP_FPS)
-    assert (w, h) == (1280, 720)
-    assert frames / fps == pytest.approx(2.0, abs=0.05)
+    assert (v.get(cv2.CAP_PROP_FRAME_WIDTH), v.get(cv2.CAP_PROP_FRAME_HEIGHT)) == (1280, 720)
+    before, after = frame_times(ffmpeg, src), frame_times(ffmpeg, dst)
+    assert before[1] < 0.01  # uneven: an even 30 fps grid would put it at 0.033
+    assert len(after) == len(before)
+    assert max(abs(a - b) for a, b in zip(after, before)) < 0.002
     assert not (tmp_path / "play.part.mp4").exists()
 
 
