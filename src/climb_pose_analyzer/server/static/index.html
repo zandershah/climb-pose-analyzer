@@ -481,11 +481,12 @@ function awaitLight(clips) {
   if (!waiting.some(c => showing(c).length)) return;
   poll(async () => {
     // In the synced player one clip waits, paused, while the other plays: switch neither then.
-    const playing = [...document.querySelectorAll("video")].some(v => !v.paused);
-    for (const c of playing ? [] : waiting) {
+    const playing = () => [...document.querySelectorAll("video")].some(v => !v.paused);
+    for (const c of waiting) {
       try {
+        if (playing()) break;
         const { clip } = await api(`/api/attempts/${c.id}/play`);
-        if (!light(clip)) continue;
+        if (!light(clip) || playing()) continue;  // checked again: Play may have been pressed meanwhile
         for (const v of showing(c)) {
           const t = v.currentTime;
           v.preload = "auto";
