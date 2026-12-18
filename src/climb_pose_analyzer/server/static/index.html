@@ -472,19 +472,29 @@ function offerTrim(id, file, send) {
 const light = src => src.includes("light=1");
 
 // While a clip on screen still plays as filmed, asks every few seconds whether its light copy is
-// ready, and redraws with it when nothing is playing or being typed.
-function awaitLight(clips, redraw) {
+// ready, and then switches each paused video showing it to the copy, keeping its position. The
+// screen is not redrawn, so a paused player or an open list stays as it is. Stops once nothing on
+// screen shows the original, which includes leaving the screen.
+function awaitLight(clips) {
+  const showing = c => [...document.querySelectorAll("video")].filter(v => v.getAttribute("src") === c.clip);
   const waiting = clips.filter(c => !light(c.clip));
-  if (!waiting.length) return;
+  if (!waiting.some(c => showing(c).length)) return;
   poll(async () => {
-    try {
-      const now = await Promise.all(waiting.map(c => api(`/api/attempts/${c.id}/play`)));
-      const busy = editing || typing() || [...document.querySelectorAll("video")].some(v => !v.paused);
-      if (now.some(p => light(p.clip))) {
-        if (!busy) return redraw();
-      }
-    } catch {}
-    awaitLight(clips, redraw);
+    // In the synced player one clip waits, paused, while the other plays: switch neither then.
+    const playing = [...document.querySelectorAll("video")].some(v => !v.paused);
+    for (const c of playing ? [] : waiting) {
+      try {
+        const { clip } = await api(`/api/attempts/${c.id}/play`);
+        if (!light(clip)) continue;
+        for (const v of showing(c)) {
+          const t = v.currentTime;
+          v.preload = "auto";
+          v.src = clip;
+          v.addEventListener("loadedmetadata", () => { v.currentTime = t; }, { once: true });
+        }
+      } catch {}
+    }
+    awaitLight(waiting);
   }, 5000);
 }
 
@@ -662,7 +672,7 @@ async function attempt(id, compareWith) {
     h("p", {}, h("a", { href: "#", onclick: e => { e.preventDefault(); tapScreen(a, back); } }, "Wrong person? Choose again")));
   screen(`Attempt ${a.number}`, back, ...kids);
   // A new attempt's copy is made after its analysis, so the result often opens before it is ready.
-  awaitLight(c ? [a, c.reference] : [a], () => attempt(id, compareWith));
+  awaitLight(c ? [a, c.reference] : [a]);
 }
 
 async function route() {
