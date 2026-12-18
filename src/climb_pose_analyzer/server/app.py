@@ -28,6 +28,7 @@ from ..replay.compare import Comparison
 from ..replay.sync import STEP, timeline
 from ..replay.video import frame_at
 from . import worker as w
+from .light import Copier, MakeCopy, find_ffmpeg
 from .store import DONE, NEEDS_TAP, SENT, Attempt, ClimberSummary, Note, Problem, Store
 
 VIDEO_SUFFIXES = {".mov", ".mp4", ".m4v", ".3gp", ".webm"}
@@ -77,19 +78,29 @@ class Sent(BaseModel):
     sent: bool
 
 
-def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Remote-User", start_worker: bool = True) -> FastAPI:
-    """user_header=None turns the login check off, for running on one's own machine."""
+def create_app(
+    store: Store,
+    analyzer: w.Analyzer,
+    user_header: str | None = "Remote-User",
+    start_worker: bool = True,
+    make_light_copy: MakeCopy | None = None,
+) -> FastAPI:
+    """user_header=None turns the login check off, for running on one's own machine.
+    make_light_copy=None makes no light copies: the phone plays clips as filmed."""
     worker = w.Worker(store, analyzer)
+    copier = Copier(store, make_light_copy, busy=worker.busy)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if start_worker:
             worker.start()
+            copier.start()
         yield
         # The worker thread is a daemon: an analysis in progress is redone after a restart.
 
     app = FastAPI(title="Ghost replay", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.worker = worker
+    app.state.copier = copier
     app.state.store = store
 
     @app.middleware("http")
@@ -142,6 +153,12 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
     def numbers(problem_id: int) -> dict[int, int]:
         return {a.id: i + 1 for i, a in enumerate(store.attempts(problem_id))}
 
+    def clip_url(a: Attempt) -> str:
+        """The light copy once it exists, else the clip as filmed. The two have different
+        addresses, so a player never mixes bytes of one with the other."""
+        light = "?light=1" if store.light_path(a.id).exists() else ""
+        return f"/api/attempts/{a.id}/clip{light}"
+
     def attempt_json(a: Attempt, number: int) -> dict:
         s = store.load_climber(a.id) if a.status == DONE else None
         return {
@@ -153,6 +170,7 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
             "status": a.status,
             "reason": a.reason,
             "sent": a.sent,
+            "clip": clip_url(a),
             "duration": s.duration if s else None,
             "end": s.end if s else None,
         }
@@ -298,6 +316,7 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
                     raise HTTPException(413, "the clip is over 2 GB")
                 out.write(chunk)
         worker.submit(a.id)
+        copier.submit(a.id)
         return attempt_json(store.attempt(a.id), numbers(p.id)[a.id])
 
     def load_analysis(a: Attempt) -> ClipAnalysis:
@@ -341,6 +360,7 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
         c = w.comparison(store, ref.id, a.id)
         out["comparison"] = comparison_json(c, ref, nums[ref.id], rs.end)
         if out["comparison"] is not None:
+            out["comparison"]["reference"]["clip"] = clip_url(ref)
             out["comparison"]["player"] = player_json(c, rs, s)
         return out
 
@@ -385,9 +405,21 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
         headers = {"X-Frame-Time": f"{clip.times[i]:.3f}", "Cache-Control": "private, max-age=86400"}
         return Response(jpg.tobytes(), media_type="image/jpeg", headers=headers)
 
+    @app.get("/api/attempts/{attempt_id}/play")
+    def play_url(attempt_id: int) -> dict:
+        """Where to play the clip from, which changes when its light copy is made. A few bytes, so
+        the page can ask while it waits for the copy."""
+        return {"clip": clip_url(attempt_or_404(attempt_id))}
+
     @app.get("/api/attempts/{attempt_id}/clip")
-    def clip_file(attempt_id: int) -> FileResponse:
+    def clip_file(attempt_id: int, light: bool = False) -> FileResponse:
+        """The clip as filmed, or with light=1 its light copy (see light.py)."""
         a = attempt_or_404(attempt_id)
+        if light:
+            path = store.light_path(a.id)
+            if not path.exists():
+                raise HTTPException(404, "the light copy is not made yet")
+            return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private, max-age=86400"})
         path = store.clip_path(a)
         if not path.exists():
             raise HTTPException(404, "the clip is missing")
@@ -475,5 +507,7 @@ def main() -> None:
     if not args.model.exists():
         p.error(f"the pose model is missing: {args.model} (see the README)")
     logging.basicConfig(level=logging.INFO)
-    app = create_app(Store(args.data_dir), w.PoseAnalyzer(args.model), None if args.no_login else args.user_header)
+    app = create_app(
+        Store(args.data_dir), w.PoseAnalyzer(args.model), None if args.no_login else args.user_header, make_light_copy=find_ffmpeg()
+    )
     uvicorn.run(app, host=args.host, port=args.port)

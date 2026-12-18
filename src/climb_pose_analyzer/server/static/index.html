@@ -469,8 +469,40 @@ function offerTrim(id, file, send) {
   }, { once: true });
 }
 
-function lastSeconds(id) {
-  const v = h("video", { src: `/api/attempts/${id}/clip`, controls: true, playsinline: true, muted: true, preload: "metadata" });
+const light = src => src.includes("light=1");
+
+// While a clip on screen still plays as filmed, asks every few seconds whether its light copy is
+// ready, and then switches each paused video showing it to the copy, keeping its position. The
+// screen is not redrawn, so a paused player or an open list stays as it is. Stops once nothing on
+// screen shows the original, which includes leaving the screen.
+function awaitLight(clips) {
+  const showing = c => [...document.querySelectorAll("video")].filter(v => v.getAttribute("src") === c.clip);
+  const waiting = clips.filter(c => !light(c.clip));
+  const videos = waiting.flatMap(showing);
+  if (!videos.length) return;
+  poll(async () => {
+    // In the synced player one clip waits, paused, while the other plays: switch neither then.
+    const playing = () => [...document.querySelectorAll("video")].some(v => !v.paused);
+    for (const c of waiting) {
+      try {
+        if (playing()) break;
+        const { clip } = await api(`/api/attempts/${c.id}/play`);
+        if (!light(clip) || playing()) continue;  // checked again: Play may have been pressed meanwhile
+        for (const v of showing(c)) {
+          const t = v.currentTime;
+          v.preload = "auto";
+          v.src = clip;
+          v.addEventListener("loadedmetadata", () => { v.currentTime = t; }, { once: true });
+        }
+      } catch {}
+    }
+    // Only for the screen it started on: a later screen has its own check.
+    if (videos.some(v => document.contains(v))) awaitLight(waiting);
+  }, 5000);
+}
+
+function lastSeconds(a) {
+  const v = h("video", { src: a.clip, controls: true, playsinline: true, muted: true, preload: "metadata" });
   v.addEventListener("loadedmetadata", () => { v.currentTime = Math.max(0, v.duration - 5); v.play().catch(() => {}); }, { once: true });
   return v;
 }
@@ -520,8 +552,9 @@ function player(a, c) {
   // Both clips follow one timeline from the server: between pinned moments both play, and the
   // one that gets to the next pinned moment first waits there for the other.
   const p = c.player;
-  const video = id => h("video", { src: `/api/attempts/${id}/clip`, playsinline: true, muted: true, preload: "auto" });
-  const vr = video(c.reference.id), va = video(a.id);
+  // The clip as filmed can be 50 MB: only the light copy is loaded ahead.
+  const video = src => h("video", { src, playsinline: true, muted: true, preload: light(src) ? "auto" : "metadata" });
+  const vr = video(c.reference.clip), va = video(a.clip);
   const slider = h("input", { type: "range", min: 0, max: p.length, step: p.step, "aria-label": "Position in both attempts" });
   const label = h("span", { class: "muted" });
   const playBtn = h("button", {}, "Play"), slowBtn = h("button", { class: "plain" }, "½×");
@@ -586,7 +619,7 @@ async function drops(a, box) {
     loop = [Math.max(0, b.end - 2), b.end + 0.5];
     row.after(v);  // under the tapped row, so it plays where the climber is looking
     v.hidden = false;
-    v.src = `/api/attempts/${b.id}/clip`;
+    v.src = b.clip;
     v.addEventListener("loadedmetadata", () => { v.currentTime = loop[0]; v.play().catch(() => {}); }, { once: true });
   };
   box.replaceChildren(
@@ -607,14 +640,14 @@ async function attempt(id, compareWith) {
   if (a.status === "queued" || a.status === "analyzing") {
     screen(`Attempt ${a.number}`, back,
       h("p", {}, a.status === "queued" ? "Waiting for the clip before it." : "Analysing. This takes a few minutes; you can add the next attempt meanwhile."),
-      h("p", { class: "muted" }, "The last seconds of the clip:"), lastSeconds(a.id),
+      h("p", { class: "muted" }, "The last seconds of the clip:"), lastSeconds(a),
       attemptNotes(a, () => attempt(id, compareWith)));
     const status = d => d.status;
     status.current = a.status;
     return watch(`/api/attempts/${id}`, status, () => attempt(id, compareWith));
   }
   if (a.status === "failed") {
-    return screen(`Attempt ${a.number}`, back, h("p", { class: "error" }, a.reason || "Failed."), lastSeconds(a.id),
+    return screen(`Attempt ${a.number}`, back, h("p", { class: "error" }, a.reason || "Failed."), lastSeconds(a),
       attemptNotes(a, () => attempt(id, compareWith)));
   }
 
@@ -636,11 +669,13 @@ async function attempt(id, compareWith) {
   kids.push(
     h("p", { class: "muted" }, a.end != null ? `The attempt ends at ${secs(a.end)}.` : "No drop found, so the attempt's end is unknown."),
     h("label", { class: "row", style: "align-items:center" }, h("span", { style: "flex:0" }, sent), h("span", {}, "I sent it")),
-    c ? null : h("p", { class: "muted" }, "The last seconds:"), c ? null : lastSeconds(a.id),
+    c ? null : h("p", { class: "muted" }, "The last seconds:"), c ? null : lastSeconds(a),
     dropDetails,
     attemptNotes(a, () => attempt(id, compareWith)),
     h("p", {}, h("a", { href: "#", onclick: e => { e.preventDefault(); tapScreen(a, back); } }, "Wrong person? Choose again")));
   screen(`Attempt ${a.number}`, back, ...kids);
+  // A new attempt's copy is made after its analysis, so the result often opens before it is ready.
+  awaitLight(c ? [a, c.reference] : [a]);
 }
 
 async function route() {

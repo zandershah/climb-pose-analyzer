@@ -217,6 +217,10 @@ class Worker:
         """For tests: returns when every submitted attempt has been processed."""
         self._queue.join()
 
+    def busy(self) -> bool:
+        """True while an attempt is waiting or being analysed."""
+        return self._queue.unfinished_tasks > 0
+
     def _run(self) -> None:
         while True:
             attempt_id = self._queue.get()

@@ -46,6 +46,12 @@ best attempt so far.
 uv run climb-replay-server --no-login        # on your own machine, at http://127.0.0.1:8000
 ```
 
+- **Light copies for playback.** With `ffmpeg` on PATH (with an HEVC and H.264 decoder and the
+  libx264 encoder), the server makes an H.264 copy of each clip, at most 1280 pixels on its long
+  side and without sound, and the phone plays that: a 20 s clip went from 25 MB to 2.6 MB. Copies
+  are made one at a time on one CPU at the lowest priority, only while no clip is being analysed,
+  newest first, including clips added before this existed. Until a copy is ready, and without
+  ffmpeg, the phone plays the clip as filmed. The analysis always uses the original.
 - **One clip is analysed at a time,** in the background, with the heavy model (see above). An
   analysis interrupted by a restart runs again when the server starts.
 - **Long clips can be trimmed.** For a clip over 25 s the page asks where the climb starts
