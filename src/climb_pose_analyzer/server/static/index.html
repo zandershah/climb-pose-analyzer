@@ -285,7 +285,7 @@ function heights(p) {
   // roof or a traverse, higher may not mean further.
   const shown = p.attempts.filter(a => a.high != null);
   if (shown.length < 2) return null;
-  const W = 340, H = 80, pad = 6, gap = 14, step = 18;
+  const H = 80, pad = 6, gap = 14, step = 18;
   const yOf = f => pad + (1 - f) * (H - 2 * pad);
   const LABEL = 44;  // room for a date like "Dec 10" or "18. Dez."
   let x = pad, lastDay = null, labelEnd = 0;
@@ -303,7 +303,7 @@ function heights(p) {
       svgEl("title", {}, `Attempt ${a.number}`), svgEl("circle", { cx: x + 4, cy: yOf(a.high), r: 5, fill: color })));
     x += step;
   }
-  const width = Math.max(W, x + pad, labelEnd);
+  const width = Math.max(x + pad, labelEnd);  // a short chart is only as wide as its dots, so it never scrolls
   const edge = y => svgEl("line", { x1: 0, x2: width, y1: y, y2: y, stroke: "currentColor", "stroke-opacity": .15, "stroke-dasharray": "3 3" });
   // Drawn at full size, so dots stay big enough to tap on a long project; it scrolls sideways
   // and opens at the newest attempts.
