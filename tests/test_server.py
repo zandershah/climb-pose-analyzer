@@ -508,3 +508,54 @@ def test_a_database_from_before_notes_gains_the_table(tmp_path):
     store = Store(tmp_path)
     assert store.notes(1) == []
     assert store.add_note(1, "heel").text == "heel"
+
+
+class TestNextTime:
+    def test_one_next_time_note_per_problem(self, setup):
+        client, *_ = setup
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        q = client.post("/api/problems", json={"name": "blue"}).json()
+        url = f"/api/problems/{p['id']}/notes"
+        first = client.post(url, json={"text": "heel earlier", "next_time": True}).json()
+        other = client.post(f"/api/problems/{q['id']}/notes", json={"text": "warm up more", "next_time": True}).json()
+        plain = client.post(url, json={"text": "felt tired"}).json()
+        assert first["next_time"] and not plain["next_time"]
+        second = client.post(url, json={"text": "match the crimp", "next_time": True}).json()
+        flags = {n["id"]: n["next_time"] for n in client.get(f"/api/problems/{p['id']}").json()["notes"]}
+        assert flags == {first["id"]: False, plain["id"]: False, second["id"]: True}
+        # Another problem's note is left alone.
+        assert client.get(f"/api/problems/{q['id']}").json()["notes"][0]["id"] == other["id"]
+        assert client.get(f"/api/problems/{q['id']}").json()["notes"][0]["next_time"]
+
+    def test_marking_and_unmarking_keeps_the_text(self, setup):
+        client, *_ = setup
+        p = client.post("/api/problems", json={"name": "pink"}).json()
+        a = client.post(f"/api/problems/{p['id']}/notes", json={"text": "heel"}).json()
+        b = client.post(f"/api/problems/{p['id']}/notes", json={"text": "toe", "next_time": True}).json()
+        r = client.patch(f"/api/notes/{a['id']}", json={"next_time": True}).json()
+        assert r["next_time"] and r["text"] == "heel"
+        assert not client.get(f"/api/problems/{p['id']}").json()["notes"][1]["next_time"]
+        assert client.patch(f"/api/notes/{a['id']}", json={"next_time": False}).json()["next_time"] is False
+        assert client.patch(f"/api/notes/{b['id']}", json={"text": "toe hook"}).json()["next_time"] is False
+        assert client.patch(f"/api/notes/{a['id']}", json={"next_time": None, "text": "changed"}).status_code == 422
+        assert client.get(f"/api/problems/{p['id']}").json()["notes"][0]["text"] == "heel"
+        assert client.patch(f"/api/notes/{a['id']}", json={"text": None}).status_code == 422
+
+
+def test_a_database_from_pr11_gains_the_next_time_flag(tmp_path):
+    import sqlite3
+
+    db = sqlite3.connect(tmp_path / "replay.db")
+    db.executescript(
+        _SCHEMA_5FF77B5 + "ALTER TABLE problems ADD COLUMN grade TEXT; ALTER TABLE problems ADD COLUMN gym TEXT;"
+        "ALTER TABLE problems ADD COLUMN wall TEXT; ALTER TABLE problems ADD COLUMN status TEXT NOT NULL DEFAULT 'project';"
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY, problem_id INTEGER NOT NULL REFERENCES problems(id),"
+        " attempt_id INTEGER REFERENCES attempts(id), created TEXT NOT NULL, text TEXT NOT NULL);"
+        "INSERT INTO problems (id, name, created) VALUES (1, 'pink', '2026-12-14T10:00:00+00:00');"
+        "INSERT INTO notes VALUES (1, 1, NULL, '2026-12-17T10:00:00+00:00', 'heel');"
+    )
+    db.commit()
+    db.close()
+    store = Store(tmp_path)
+    assert [(n.text, n.next_time) for n in store.notes(1)] == [("heel", False)]
+    assert store.set_next_time(1, True).next_time

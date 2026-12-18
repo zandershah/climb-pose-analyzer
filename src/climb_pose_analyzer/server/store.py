@@ -53,13 +53,15 @@ CREATE TABLE IF NOT EXISTS notes (
     problem_id INTEGER NOT NULL REFERENCES problems(id),
     attempt_id INTEGER REFERENCES attempts(id),
     created TEXT NOT NULL,
-    text TEXT NOT NULL
+    text TEXT NOT NULL,
+    next_time INTEGER NOT NULL DEFAULT 0
 );
 """
 # Columns added after the first version, for databases made before them.
 _ADDED_COLUMNS = {
     "attempts": [("trim_start", "REAL"), ("trim_end", "REAL")],
     "problems": [("grade", "TEXT"), ("gym", "TEXT"), ("wall", "TEXT"), ("status", "TEXT NOT NULL DEFAULT 'project'")],
+    "notes": [("next_time", "INTEGER NOT NULL DEFAULT 0")],
 }
 PROJECT, SENT = "project", "sent"
 PROBLEM_FIELDS = ("name", "grade", "gym", "wall", "status")
@@ -103,6 +105,7 @@ class Note:
     attempt_id: int | None
     created: str
     text: str
+    next_time: bool = False  # the plan for the next session, shown first on the problem's page
 
 
 @dataclass
@@ -280,23 +283,39 @@ class Store:
             self._db.execute("UPDATE attempts SET sent = ? WHERE id = ?", (int(sent), attempt_id))
 
 
-    def add_note(self, problem_id: int, text: str, attempt_id: int | None = None) -> Note:
+    def add_note(self, problem_id: int, text: str, attempt_id: int | None = None, next_time: bool = False) -> Note:
         with self._lock, self._db:
             cur = self._db.execute(
                 "INSERT INTO notes (problem_id, attempt_id, created, text) VALUES (?, ?, ?, ?)", (problem_id, attempt_id, _now(), text)
             )
+            if next_time:
+                self._set_next_time(problem_id, cur.lastrowid, True)
         return self.note(cur.lastrowid)
+
+    def set_next_time(self, note_id: int, next_time: bool) -> Note | None:
+        """A problem has at most one "next time" note: marking one unmarks the others."""
+        n = self.note(note_id)
+        if n is None:
+            return None
+        with self._lock, self._db:
+            self._set_next_time(n.problem_id, note_id, next_time)
+        return self.note(note_id)
+
+    def _set_next_time(self, problem_id: int, note_id: int, next_time: bool) -> None:
+        if next_time:
+            self._db.execute("UPDATE notes SET next_time = 0 WHERE problem_id = ? AND id != ?", (problem_id, note_id))
+        self._db.execute("UPDATE notes SET next_time = ? WHERE id = ?", (int(next_time), note_id))
 
     def note(self, note_id: int) -> Note | None:
         with self._lock:
             row = self._db.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
-        return Note(**row) if row else None
+        return _note(row) if row else None
 
     def notes(self, problem_id: int) -> list[Note]:
         """Oldest first, like attempts."""
         with self._lock:
             rows = self._db.execute("SELECT * FROM notes WHERE problem_id = ? ORDER BY id", (problem_id,)).fetchall()
-        return [Note(**r) for r in rows]
+        return [_note(r) for r in rows]
 
     def set_note_text(self, note_id: int, text: str) -> Note | None:
         """The note keeps its date: it stays where it was in the timeline."""
@@ -307,6 +326,12 @@ class Store:
     def delete_note(self, note_id: int) -> None:
         with self._lock, self._db:
             self._db.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+
+
+def _note(row: sqlite3.Row) -> Note:
+    d = dict(row)
+    d["next_time"] = bool(d["next_time"])
+    return Note(**d)
 
 
 def _attempt(row: sqlite3.Row) -> Attempt:
