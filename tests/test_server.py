@@ -537,7 +537,8 @@ class TestNextTime:
         assert not client.get(f"/api/problems/{p['id']}").json()["notes"][1]["next_time"]
         assert client.patch(f"/api/notes/{a['id']}", json={"next_time": False}).json()["next_time"] is False
         assert client.patch(f"/api/notes/{b['id']}", json={"text": "toe hook"}).json()["next_time"] is False
-        assert client.patch(f"/api/notes/{a['id']}", json={"next_time": None}).status_code == 422
+        assert client.patch(f"/api/notes/{a['id']}", json={"next_time": None, "text": "changed"}).status_code == 422
+        assert client.get(f"/api/problems/{p['id']}").json()["notes"][0]["text"] == "heel"
         assert client.patch(f"/api/notes/{a['id']}", json={"text": None}).status_code == 422
 
 

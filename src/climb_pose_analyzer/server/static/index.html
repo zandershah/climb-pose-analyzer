@@ -124,7 +124,10 @@ function screen(title, back, ...kids) {
 }
 
 // A redraw moves the focused box, which closes the phone's keyboard.
-const typing = () => ["TEXTAREA", "INPUT"].includes(document.activeElement?.tagName);
+const typing = () => {
+  const el = document.activeElement;
+  return el?.tagName === "TEXTAREA" || (el?.tagName === "INPUT" && el.type === "text");
+};
 
 function poll(fn, ms = 3000) { clearTimeout(timer); timer = setTimeout(fn, ms); }
 

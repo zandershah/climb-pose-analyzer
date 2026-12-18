@@ -250,11 +250,13 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
     def change_note(note_id: int, body: NoteChange) -> dict:
         n = note_or_404(note_id)
         fields = body.model_dump(exclude_unset=True)
-        if "text" in fields:
-            store.set_note_text(n.id, note_text(fields["text"] or ""))
+        # Checked before anything is saved, so a refused change saves nothing.
+        if "next_time" in fields and fields["next_time"] is None:
+            raise HTTPException(422, "next_time must be true or false")
+        text = note_text(fields["text"] or "") if "text" in fields else None
+        if text is not None:
+            store.set_note_text(n.id, text)
         if "next_time" in fields:
-            if fields["next_time"] is None:
-                raise HTTPException(422, "next_time must be true or false")
             store.set_next_time(n.id, fields["next_time"])
         return note_json(store.note(n.id), numbers(n.problem_id))
 
