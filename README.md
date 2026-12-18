@@ -109,6 +109,10 @@ uv run climb-replay-server --no-login        # on your own machine, at http://12
   note to change or delete it. Notes are kept in the database only.
 - **A "next time" note** is shown first on its problem's page, above the timeline. A problem
   has at most one: marking a note "next time" unmarks the previous one.
+- **How high each attempt got:** with two or more finished attempts, a problem's page shows a
+  dot per attempt at the height of its highest hand hold, from the bottom to the top of the wall
+  picture, grouped by day. It measures height only: on a roof or a traverse, higher may not mean
+  further.
 - **The result** plays both attempts side by side in step: they are pinned together where
   both hands arrive on a shared hold and where the split foot goes on, and the faster one waits
   at each of these. It opens paused where the first of the two feet leaves. "Before each drop"

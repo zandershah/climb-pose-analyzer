@@ -156,6 +156,13 @@ def finish(store: Store, attempt_id: int, clip: ClipAnalysis, t: float, xy: tupl
     store.set_status(attempt_id, DONE)
 
 
+def highest_hand(s: ClimberSummary) -> float | None:
+    """How high the hands got: the y of the highest hand hold on the wall picture, in pixels.
+    y grows downwards, so smaller is higher. None when no hand stayed on a hold."""
+    hands = hand_rests(s.rests)
+    return min(float(r.xy[1]) for r in hands) if hands else None
+
+
 def best_attempt(store: Store, problem_id: int, other_than: int | None = None) -> Attempt | None:
     """The best attempt so far: a send if there is one, otherwise the one whose hands got
     highest on the wall. Newer wins a tie."""
@@ -166,9 +173,8 @@ def best_attempt(store: Store, problem_id: int, other_than: int | None = None) -
         s = store.load_climber(a.id)
         if s is None:
             continue
-        hands = hand_rests(s.rests)
-        # y grows downwards on the wall picture, so the highest hold has the smallest y.
-        height = -min(float(r.xy[1]) for r in hands) if hands else -np.inf
+        y = highest_hand(s)
+        height = -np.inf if y is None else -y
         key = (a.sent, height, a.id)
         if best_key is None or key > best_key:
             best, best_key = a, key

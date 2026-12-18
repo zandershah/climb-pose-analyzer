@@ -67,6 +67,9 @@
   .next { border-left: 4px solid var(--accent); padding-left: .75rem; margin-bottom: 1rem; }
   .next h2 { font-size: .85rem; color: var(--accent); margin: 0; text-transform: uppercase; letter-spacing: .04em; }
   .next .note-item { border-bottom: none; padding-top: .2rem; }
+  .heights { margin: 0 0 1rem; }
+  .heights svg { width: 100%; height: auto; display: block; overflow: visible; }
+  .heights text { font: 11px system-ui, sans-serif; fill: var(--muted); }
 </style>
 </head>
 <body>
@@ -267,6 +270,44 @@ function timeline(p) {
   return out;
 }
 
+const SVG = "http://www.w3.org/2000/svg";
+function svgEl(tag, attrs = {}, ...kids) {
+  const el = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  el.append(...kids);
+  return el;
+}
+
+function heights(p) {
+  // One dot per finished attempt, by how high the hands got on the wall picture (its bottom edge to
+  // its top), grouped by day, so progress on a project shows before the send. Height only: on a
+  // roof or a traverse, higher may not mean further.
+  const shown = p.attempts.filter(a => a.high != null);
+  if (shown.length < 2) return null;
+  const W = 340, H = 80, pad = 6, gap = 14, step = 18;
+  const yOf = f => pad + (1 - f) * (H - 2 * pad);
+  let x = pad, lastDay = null;
+  const dots = [], labels = [];
+  for (const a of shown) {
+    const d = day(a.created);
+    if (d !== lastDay) {
+      if (lastDay !== null) x += gap;
+      labels.push(svgEl("text", { x, y: H + 14 }, d));
+      lastDay = d;
+    }
+    const color = a.sent ? "#2a9d55" : a.id === p.best ? "#d9a400" : "var(--accent)";
+    dots.push(svgEl("a", { href: `#/a/${a.id}` },
+      svgEl("title", {}, `Attempt ${a.number}`), svgEl("circle", { cx: x + 4, cy: yOf(a.high), r: 5, fill: color })));
+    x += step;
+  }
+  const width = Math.max(W, x + pad);
+  const edge = y => svgEl("line", { x1: 0, x2: width, y1: y, y2: y, stroke: "currentColor", "stroke-opacity": .15, "stroke-dasharray": "3 3" });
+  return h("div", { class: "heights" },
+    h("div", { class: "muted" }, "How high your hands got, from the bottom to the top of the picture"),
+    svgEl("svg", { viewBox: `0 0 ${width} ${H + 20}`, role: "img", "aria-label": "How high each attempt got" },
+      edge(yOf(1)), edge(yOf(0)), ...labels, ...dots));
+}
+
 function problemFacts(p, redraw) {
   // The grade, gym and wall under the title, with buttons to edit them and to mark the problem sent.
   const err = h("p", { class: "error" });
@@ -356,6 +397,7 @@ async function problem(id) {
     next ? h("div", { class: "next" }, h("h2", {}, "Next time"), noteItem(next, () => problem(id), { withDay: true })) : null,
     latest ? h("p", {}, h("a", { class: "button plain", style: "display:block;text-decoration:none", href: `#/a/${latest.id}` },
       `▶ Attempt ${latest.number} against the best`)) : null,
+    heights(p),
     h("div", { class: "row" },
       h("button", { onclick: () => film.click() }, "Film attempt"),
       h("button", { class: "plain", onclick: () => photos.click() }, "Add clip")),

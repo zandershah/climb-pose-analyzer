@@ -110,6 +110,12 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
             raise HTTPException(404, "no such attempt")
         return a
 
+    def high(a: Attempt, wall_height: int | None) -> float | None:
+        """How high the hands got, as a fraction of the wall picture's height from its bottom edge."""
+        s = store.load_climber(a.id) if a.status == DONE and wall_height else None
+        y = w.highest_hand(s) if s else None
+        return None if y is None else round(min(max(1.0 - y / wall_height, 0.0), 1.0), 4)
+
     def note_or_404(note_id: int) -> Note:
         n = store.note(note_id)
         if n is None:
@@ -230,9 +236,10 @@ def create_app(store: Store, analyzer: w.Analyzer, user_header: str | None = "Re
         attempts = store.attempts(p.id)
         nums = {a.id: i + 1 for i, a in enumerate(attempts)}
         best = w.best_attempt(store, p.id)
+        wall_height = picture_height(store.wall_path(p.id).with_suffix(".jpg"))
         return problem_json(p) | {
             "best": best.id if best else None,
-            "attempts": [attempt_json(a, nums[a.id]) for a in attempts],
+            "attempts": [attempt_json(a, nums[a.id]) | {"high": high(a, wall_height)} for a in attempts],
             "notes": [note_json(n, nums) for n in store.notes(p.id)],
         }
 
@@ -435,6 +442,12 @@ def comparison_json(c: Comparison | None, ref: Attempt, ref_number: int, ref_end
             "leaves_first": "reference" if sp.leaves_first == "a" else "attempt",
         },
     }
+
+
+def picture_height(path: Path) -> int | None:
+    """A JPEG's height in pixels, to within 8: decoded at an eighth of its size, which is fast."""
+    img = cv2.imread(str(path), cv2.IMREAD_REDUCED_GRAYSCALE_8) if path.exists() else None
+    return None if img is None else img.shape[0] * 8
 
 
 def draw_people(img: np.ndarray, people: np.ndarray) -> None:
