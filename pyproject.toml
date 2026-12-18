@@ -1,7 +1,7 @@
 [project]
 name = "climb-pose-analyzer"
 version = "0.1.0"
-description = "Pose-based video analysis for climbing session footage"
+description = "Ghost replay: track bouldering problems and compare attempts side by side"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -14,7 +14,6 @@ dependencies = [
 ]
 
 [project.scripts]
-climb-pose-analyzer = "climb_pose_analyzer.cli:main"
 climb-replay-server = "climb_pose_analyzer.server.app:main"
 
 [build-system]
