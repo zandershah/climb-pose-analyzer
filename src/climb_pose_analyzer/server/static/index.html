@@ -68,7 +68,8 @@
   .next h2 { font-size: .85rem; color: var(--accent); margin: 0; text-transform: uppercase; letter-spacing: .04em; }
   .next .note-item { border-bottom: none; padding-top: .2rem; }
   .heights { margin: 0 0 1rem; }
-  .heights svg { width: 100%; height: auto; display: block; overflow: visible; }
+  .heights .scroll { overflow-x: auto; }
+  .heights svg { display: block; }
   .heights text { font: 11px system-ui, sans-serif; fill: var(--muted); }
 </style>
 </head>
@@ -286,13 +287,15 @@ function heights(p) {
   if (shown.length < 2) return null;
   const W = 340, H = 80, pad = 6, gap = 14, step = 18;
   const yOf = f => pad + (1 - f) * (H - 2 * pad);
-  let x = pad, lastDay = null;
+  const LABEL = 44;  // room for a date like "Dec 10" or "18. Dez."
+  let x = pad, lastDay = null, labelEnd = 0;
   const dots = [], labels = [];
   for (const a of shown) {
     const d = day(a.created);
     if (d !== lastDay) {
-      if (lastDay !== null) x += gap;
+      if (lastDay !== null) x = Math.max(x + gap, labelEnd);
       labels.push(svgEl("text", { x, y: H + 14 }, d));
+      labelEnd = x + LABEL;
       lastDay = d;
     }
     const color = a.sent ? "#2a9d55" : a.id === p.best ? "#d9a400" : "var(--accent)";
@@ -300,12 +303,16 @@ function heights(p) {
       svgEl("title", {}, `Attempt ${a.number}`), svgEl("circle", { cx: x + 4, cy: yOf(a.high), r: 5, fill: color })));
     x += step;
   }
-  const width = Math.max(W, x + pad);
+  const width = Math.max(W, x + pad, labelEnd);
   const edge = y => svgEl("line", { x1: 0, x2: width, y1: y, y2: y, stroke: "currentColor", "stroke-opacity": .15, "stroke-dasharray": "3 3" });
-  return h("div", { class: "heights" },
-    h("div", { class: "muted" }, "How high your hands got, from the bottom to the top of the picture"),
-    svgEl("svg", { viewBox: `0 0 ${width} ${H + 20}`, role: "img", "aria-label": "How high each attempt got" },
+  // Drawn at full size, so dots stay big enough to tap on a long project; it scrolls sideways
+  // and opens at the newest attempts.
+  const scroll = h("div", { class: "scroll" },
+    svgEl("svg", { width, height: H + 20, viewBox: `0 0 ${width} ${H + 20}`, role: "img", "aria-label": "How high each attempt got" },
       edge(yOf(1)), edge(yOf(0)), ...labels, ...dots));
+  requestAnimationFrame(() => { scroll.scrollLeft = scroll.scrollWidth; });
+  return h("div", { class: "heights" },
+    h("div", { class: "muted" }, "How high your hands got, from the bottom to the top of the picture"), scroll);
 }
 
 function problemFacts(p, redraw) {
