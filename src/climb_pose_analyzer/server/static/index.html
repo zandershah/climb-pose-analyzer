@@ -478,7 +478,8 @@ const light = src => src.includes("light=1");
 function awaitLight(clips) {
   const showing = c => [...document.querySelectorAll("video")].filter(v => v.getAttribute("src") === c.clip);
   const waiting = clips.filter(c => !light(c.clip));
-  if (!waiting.some(c => showing(c).length)) return;
+  const videos = waiting.flatMap(showing);
+  if (!videos.length) return;
   poll(async () => {
     // In the synced player one clip waits, paused, while the other plays: switch neither then.
     const playing = () => [...document.querySelectorAll("video")].some(v => !v.paused);
@@ -495,7 +496,8 @@ function awaitLight(clips) {
         }
       } catch {}
     }
-    awaitLight(waiting);
+    // Only for the screen it started on: a later screen has its own check.
+    if (videos.some(v => document.contains(v))) awaitLight(waiting);
   }, 5000);
 }
 
